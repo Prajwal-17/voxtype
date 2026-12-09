@@ -2,7 +2,6 @@ import { z } from 'zod';
 
 export const settingsSchema = z.object({
   language: z.enum(['en', 'en-US', 'en-GB', 'hi', 'multi', 'es', 'fr', 'de', 'pt', 'ja']),
-  microphone: z.string().max(512),
   autoPaste: z.boolean(),
   cleanupEnabled: z.boolean().default(false),
   voiceDetection: z.boolean().default(true),
@@ -12,7 +11,6 @@ export const settingsSchema = z.object({
 export type Settings = z.infer<typeof settingsSchema>;
 export const defaultSettings: Settings = {
   language: 'en',
-  microphone: '',
   autoPaste: true,
   cleanupEnabled: false,
   voiceDetection: true,
@@ -85,10 +83,6 @@ export interface HistoryItem {
   delivery: string;
   userId?: string;
   audioFile?: string;
-}
-export interface Microphone {
-  id: string;
-  name: string;
 }
 export interface Diagnostic {
   name: string;

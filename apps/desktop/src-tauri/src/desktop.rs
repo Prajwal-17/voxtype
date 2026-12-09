@@ -1,7 +1,7 @@
 //! Ubuntu adapters. All subprocess arguments are separate: no shell or interpolated commands.
 use crate::{
     environment,
-    model::{Diagnostic, Microphone, ShortcutOption},
+    model::{Diagnostic, ShortcutOption},
 };
 use gio::prelude::*;
 use serde::Deserialize;
@@ -217,20 +217,74 @@ pub async fn output(program: &str, args: &[&str]) -> Result<std::process::Output
     .map_err(|_| format!("{program} took too long to respond."))?
     .map_err(|_| format!("{program} is unavailable. Check desktop setup in Settings."))
 }
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct AudioSource {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub active_port: Option<String>,
+    #[serde(default)]
+    pub ports: Vec<AudioPort>,
+    #[serde(default)]
+    pub properties: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct AudioPort {
+    name: String,
+    #[serde(default)]
+    availability: String,
+    #[serde(default)]
+    priority: u32,
+}
+
+fn port_unavailable(port: &AudioPort) -> bool {
+    matches!(port.availability.as_str(), "not available" | "no")
+}
+
+fn external_port(source: &AudioSource) -> Option<&AudioPort> {
+    source
+        .ports
+        .iter()
+        .filter(|port| {
+            (matches!(port.availability.as_str(), "available" | "yes")
+                || (!port_unavailable(port)
+                    && source.active_port.as_deref() == Some(port.name.as_str())))
+                && (port.name.contains("headset")
+                    || port.name.contains("headphone")
+                    || port.name.contains("external")
+                    || (port.name.starts_with("analog-input-")
+                        && port.name.contains("mic")
+                        && !port.name.contains("internal")))
+        })
+        .max_by_key(|port| port.priority)
+}
+
+fn preferred_port(source: &AudioSource) -> Option<&str> {
+    external_port(source)
+        .or_else(|| {
+            source
+                .ports
+                .iter()
+                .filter(|port| !port_unavailable(port) && port.name.contains("internal-mic"))
+                .max_by_key(|port| port.priority)
+        })
+        .map(|port| port.name.as_str())
+}
+
+fn usable_source(source: &AudioSource) -> bool {
+    !source.name.ends_with(".monitor")
+        && source.properties["device.class"].as_str() != Some("monitor")
+        && !source.name.contains("snd_aloop")
+        && !source.description.starts_with("Loopback")
+        && (source.ports.is_empty() || source.ports.iter().any(|port| !port_unavailable(port)))
 }
 
 fn parse_sources(bytes: &[u8]) -> Result<Vec<AudioSource>, String> {
     let sources: Vec<AudioSource> =
         serde_json::from_slice(bytes).map_err(|_| "Could not read the microphone list.")?;
-    Ok(sources
-        .into_iter()
-        .filter(|source| !source.name.ends_with(".monitor"))
-        .collect())
+    Ok(sources.into_iter().filter(usable_source).collect())
 }
 
 pub async fn audio_sources() -> Result<Vec<AudioSource>, String> {
@@ -267,15 +321,20 @@ async fn bluetooth_cards() -> Result<Vec<serde_json::Value>, String> {
         .map_err(|_| "Could not read the Bluetooth device list.".into())
 }
 
-// CVSD is narrower but far more widely compatible than mSBC. Several widely
-// reported BlueZ/PipeWire adapter combinations corrupt mSBC SCO packets while
-// CVSD keeps working, so explicit call mode starts with the compatibility
-// codec. The quality tradeoff is documented in the desktop README.
-const HEADSET_PROFILES: [&str; 3] = [
+// Keep the compatible CVSD codec first: some adapters corrupt mSBC SCO packets.
+// Profile switching and capture teardown are automatic; playback is restored afterward.
+const HEADSET_PROFILES: [&str; 5] = [
     "headset-head-unit-cvsd",
     "headset-head-unit-msbc",
     "headset-head-unit",
+    "headset_head_unit",
+    "handsfree_head_unit",
 ];
+
+fn is_headset_profile(profile: &str) -> bool {
+    profile.starts_with("headset-head-unit")
+        || matches!(profile, "headset_head_unit" | "handsfree_head_unit")
+}
 
 fn headset_profile(card: &serde_json::Value) -> Option<&str> {
     let profiles = card["profiles"].as_object()?;
@@ -285,58 +344,6 @@ fn headset_profile(card: &serde_json::Value) -> Option<&str> {
                 && profile["available"].as_bool().unwrap_or(false)
         })
     })
-}
-
-/// A2DP carries playback only. A Bluetooth microphone exists only after the
-/// card is switched to a headset profile, which is an explicit, disruptive
-/// choice on many adapters. Automatic mode therefore never makes that switch.
-pub fn bluetooth_card_microphones(cards: &[serde_json::Value]) -> Vec<Microphone> {
-    let mut entries = Vec::new();
-    for card in cards {
-        let Some(name) = card["name"].as_str() else {
-            continue;
-        };
-        if !name.starts_with("bluez_card.") {
-            continue;
-        }
-        let active = card["active_profile"].as_str().unwrap_or_default();
-        // An off card can still be a connected headset. Offer call mode so the
-        // explicit choice can turn it back on; automatic mode does not.
-        if active.is_empty() || active.starts_with("headset-head-unit") {
-            continue;
-        }
-        if headset_profile(card).is_none() {
-            continue;
-        }
-        let description = card["properties"]["device.description"]
-            .as_str()
-            .or_else(|| card["properties"]["device.product.name"].as_str())
-            .unwrap_or(name);
-        entries.push(Microphone {
-            id: format!("bluetooth:{name}"),
-            name: format!("{description} microphone (call mode)"),
-        });
-    }
-    entries
-}
-
-pub async fn microphones() -> Result<Vec<Microphone>, String> {
-    let (sources, cards) = tokio::join!(audio_sources(), bluetooth_cards());
-    let mut entries: Vec<Microphone> = sources?
-        .into_iter()
-        .map(|source| Microphone {
-            id: source.name,
-            name: if source.description.is_empty() {
-                "Microphone".into()
-            } else {
-                source.description
-            },
-        })
-        .collect();
-    if let Ok(cards) = cards {
-        entries.extend(bluetooth_card_microphones(&cards));
-    }
-    Ok(entries)
 }
 
 fn bluez_identity(name: &str, prefix: &str) -> Option<String> {
@@ -357,23 +364,34 @@ fn is_bluetooth_source(source: &AudioSource) -> bool {
 }
 
 fn is_headset_source(source: &AudioSource) -> bool {
-    let name = source.name.to_ascii_lowercase();
     let description = source.description.to_ascii_lowercase();
-    bluetooth_source_identity(&source.name).is_some()
-        || name.starts_with("alsa_input.usb-")
+    is_bluetooth_source(source)
+        || source.name.starts_with("alsa_input.usb-")
+        || source.properties["device.bus"].as_str() == Some("usb")
+        || external_port(source).is_some()
         || [
             "headset",
             "headphone",
             "earbud",
             "buds",
             "airpods",
-            "bluetooth",
-            "phone",
             "handsfree",
             "hands-free",
         ]
         .iter()
         .any(|word| description.contains(word))
+}
+
+fn bluetooth_sink_identity(name: &str) -> Option<String> {
+    bluez_identity(name, "bluez_output.").or_else(|| bluez_identity(name, "bluez_sink."))
+}
+
+fn matches_output(source: &AudioSource, sink: &str) -> bool {
+    source
+        .name
+        .strip_prefix("alsa_input.")
+        .zip(sink.strip_prefix("alsa_output."))
+        .is_some_and(|(input, output)| input.split('.').next() == output.split('.').next())
 }
 
 pub fn preferred_source(
@@ -383,37 +401,39 @@ pub fn preferred_source(
 ) -> Option<String> {
     let sources: Vec<&AudioSource> = sources
         .iter()
-        .filter(|source| !source.name.ends_with(".monitor"))
+        .filter(|source| usable_source(source))
         .collect();
-    if let Some(identity) = default_sink.and_then(|sink| bluez_identity(sink, "bluez_output.")) {
+    if let Some(identity) = default_sink.and_then(bluetooth_sink_identity) {
         if let Some(source) = sources.iter().find(|source| {
-            bluez_identity(&source.name, "bluez_input.").as_deref() == Some(identity.as_str())
+            bluetooth_source_identity(&source.name).as_deref() == Some(identity.as_str())
         }) {
             return Some(source.name.clone());
         }
     }
-    if let Some(source) = sources.iter().find(|source| is_headset_source(source)) {
-        return Some(source.name.clone());
-    }
-    if let Some(default) = default_source {
-        if let Some(source) = sources.iter().find(|source| source.name == default) {
-            return Some(source.name.clone());
-        }
-    }
-    sources.first().map(|source| source.name.clone())
-}
-
-pub fn automatic_source(
-    sources: &[AudioSource],
-    default_source: Option<&str>,
-    default_sink: Option<&str>,
-) -> Option<String> {
-    let candidates: Vec<AudioSource> = sources
+    let external: Vec<_> = sources
         .iter()
-        .filter(|source| !is_bluetooth_source(source))
-        .cloned()
+        .copied()
+        .filter(|source| is_headset_source(source))
         .collect();
-    preferred_source(&candidates, default_source, default_sink)
+    let selected = external
+        .iter()
+        .find(|source| default_sink.is_some_and(|sink| matches_output(source, sink)))
+        .or_else(|| {
+            external
+                .iter()
+                .find(|source| Some(source.name.as_str()) == default_source)
+        })
+        .or_else(|| external.iter().find(|source| !is_bluetooth_source(source)))
+        .or_else(|| external.first())
+        .copied()
+        .or_else(|| {
+            sources
+                .iter()
+                .find(|source| Some(source.name.as_str()) == default_source)
+                .copied()
+        })
+        .or_else(|| sources.first().copied());
+    selected.map(|source| source.name.clone())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -436,9 +456,8 @@ pub fn find_bluetooth_switch(
             continue;
         }
         let active = card["active_profile"].as_str().unwrap_or_default();
-        // "off" is a valid connected state; remember it so restore turns the
-        // card back off after an explicit take.
-        if active.is_empty() || active.starts_with("headset-head-unit") {
+        // Do not wake cards the user has turned off.
+        if active.is_empty() || active == "off" || is_headset_profile(active) {
             continue;
         }
         let Some(profile) = headset_profile(card) else {
@@ -454,8 +473,7 @@ pub fn find_bluetooth_switch(
         {
             return Some(switch);
         }
-        // A missing explicitly selected card must not silently switch a
-        // different connected headset.
+        // A request for the playback device must not switch a different headset.
         if identity.is_none() && fallback.is_none() {
             fallback = Some(switch);
         }
@@ -463,26 +481,13 @@ pub fn find_bluetooth_switch(
     fallback
 }
 
-/// Both the synthetic tray id and a saved `bluez_input.<id>.<suffix>` name
-/// identify the same Bluetooth card.
-fn bluetooth_identity(value: &str) -> Option<String> {
-    let rest = value
-        .strip_prefix("bluetooth:")
-        .and_then(|card| card.strip_prefix("bluez_card."))
-        .or_else(|| value.strip_prefix("bluez_input."))
-        .or_else(|| value.strip_prefix("bluez_source."))?;
-    let identity = rest.split('.').next()?;
-    if identity.is_empty() {
-        None
-    } else {
-        Some(identity.to_ascii_lowercase())
-    }
-}
-
 fn bluetooth_source(sources: &[AudioSource], identity: &str) -> Option<String> {
     sources
         .iter()
-        .find(|source| bluetooth_source_identity(&source.name).as_deref() == Some(identity))
+        .find(|source| {
+            usable_source(source)
+                && bluetooth_source_identity(&source.name).as_deref() == Some(identity)
+        })
         .map(|source| source.name.clone())
 }
 
@@ -497,33 +502,58 @@ pub enum InputPlan {
 }
 
 pub fn plan_input(
-    requested: &str,
     sources: &[AudioSource],
     cards: &[serde_json::Value],
     default_source: Option<&str>,
     default_sink: Option<&str>,
 ) -> InputPlan {
-    if requested.is_empty() {
-        return match automatic_source(sources, default_source, default_sink) {
-            Some(source) => InputPlan::Use(source),
-            None => InputPlan::Unavailable,
-        };
+    // The headset used for playback wins even when its mic is hidden by A2DP.
+    if let Some(identity) = default_sink.and_then(bluetooth_sink_identity) {
+        if let Some(source) = bluetooth_source(sources, &identity) {
+            return InputPlan::Use(source);
+        }
+        // HFP may already be active while PipeWire is still exposing its source.
+        // Wait for that headset instead of opening the laptop during the transition.
+        if let Some(card) = cards.iter().find(|card| {
+            card["name"].as_str().is_some_and(|name| {
+                bluez_identity(name, "bluez_card.").as_deref() == Some(identity.as_str())
+            })
+        }) {
+            if let Some(active) = card["active_profile"]
+                .as_str()
+                .filter(|active| is_headset_profile(active))
+            {
+                return InputPlan::Switch {
+                    identity,
+                    switch: BluetoothSwitch {
+                        card: card["name"].as_str().unwrap().into(),
+                        profile: active.into(),
+                        previous_profile: active.into(),
+                    },
+                };
+            }
+        }
+        if let Some(switch) = find_bluetooth_switch(cards, Some(&identity)) {
+            return InputPlan::Switch { identity, switch };
+        }
     }
-    if sources.iter().any(|source| source.name == requested) {
-        return InputPlan::Use(requested.to_string());
+    let source = preferred_source(sources, default_source, default_sink);
+    if let Some(source) = source
+        .as_ref()
+        .and_then(|name| sources.iter().find(|source| &source.name == name))
+    {
+        if is_headset_source(source) {
+            return InputPlan::Use(source.name.clone());
+        }
     }
-    // An explicit selection that is gone must fail visibly. Silently using a
-    // different microphone makes the Home screen's selected device a lie.
-    let Some(identity) = bluetooth_identity(requested) else {
-        return InputPlan::Unavailable;
-    };
-    if let Some(source) = bluetooth_source(sources, &identity) {
-        return InputPlan::Use(source);
+    // A connected Bluetooth headset is still preferable to the built-in mic
+    // when Linux has not made it the default output yet.
+    if let Some(switch) = find_bluetooth_switch(cards, None) {
+        if let Some(identity) = bluez_identity(&switch.card, "bluez_card.") {
+            return InputPlan::Switch { identity, switch };
+        }
     }
-    match find_bluetooth_switch(cards, Some(&identity)) {
-        Some(switch) => InputPlan::Switch { identity, switch },
-        None => InputPlan::Unavailable,
-    }
+    source.map(InputPlan::Use).unwrap_or(InputPlan::Unavailable)
 }
 
 async fn switch_card_profile(card: &str, profile: &str) -> Result<(), String> {
@@ -547,7 +577,7 @@ fn bluetooth_profile_active(cards: &[serde_json::Value], card: &str, profile: &s
         candidate["name"].as_str() == Some(card)
             && candidate["active_profile"]
                 .as_str()
-                .is_some_and(|active| active == profile || active.starts_with("headset-head-unit"))
+                .is_some_and(|active| active == profile || is_headset_profile(active))
     })
 }
 
@@ -630,36 +660,8 @@ fn prepared(device: Option<String>, restore_profile: Option<(String, String)>) -
     }
 }
 
-fn has_usable_headset(cards: &[serde_json::Value]) -> bool {
-    cards.iter().any(|card| {
-        card["name"]
-            .as_str()
-            .is_some_and(|name| name.starts_with("bluez_card.") && headset_profile(card).is_some())
-    })
-}
-
-fn unavailable_microphone(
-    requested: &str,
-    sources: &[AudioSource],
-    cards: &[serde_json::Value],
-) -> String {
-    if !requested.is_empty() {
-        if bluetooth_identity(requested).is_some() {
-            "The selected Bluetooth microphone is unavailable. Reconnect the headset, or choose Automatic or another microphone in Settings.".into()
-        } else {
-            "The selected microphone is unavailable. Choose another microphone in Settings.".into()
-        }
-    } else if (!sources.is_empty() && sources.iter().all(is_bluetooth_source))
-        || has_usable_headset(cards)
-    {
-        "Automatic mode does not start Bluetooth call mode. Choose a microphone in Settings.".into()
-    } else {
-        "No microphone is available. Check that one is connected, then try again.".into()
-    }
-}
-
 fn bluetooth_switch_failed() -> String {
-    "The Bluetooth headset did not switch to call mode. Reconnect it, or choose Automatic or another microphone in Settings.".into()
+    "The headset microphone could not be opened. Reconnect your headset and try again.".into()
 }
 
 pub(crate) async fn restore_card_profile(restore: Option<(String, String)>) -> Option<String> {
@@ -686,7 +688,7 @@ pub(crate) async fn restore_card_profile(restore: Option<(String, String)>) -> O
     Some("Could not restore the Bluetooth headset's playback profile. Reconnect it or set it in Sound settings.".into())
 }
 
-pub async fn prepare_input(requested: &str) -> Result<PreparedInput, String> {
+pub async fn prepare_input() -> Result<PreparedInput, String> {
     let (sources, default, sink, cards) = tokio::join!(
         audio_sources(),
         default_source(),
@@ -696,15 +698,23 @@ pub async fn prepare_input(requested: &str) -> Result<PreparedInput, String> {
     let sources = sources?;
     let cards = cards.unwrap_or_default();
 
-    match plan_input(
-        requested,
-        &sources,
-        &cards,
-        default.as_deref(),
-        sink.as_deref(),
-    ) {
-        InputPlan::Use(device) => Ok(prepared(Some(device), None)),
-        InputPlan::Unavailable => Err(unavailable_microphone(requested, &sources, &cards)),
+    match plan_input(&sources, &cards, default.as_deref(), sink.as_deref()) {
+        InputPlan::Use(device) => {
+            if let Some(source) = sources.iter().find(|source| source.name == device) {
+                if let Some(port) = preferred_port(source)
+                    .filter(|port| Some(*port) != source.active_port.as_deref())
+                {
+                    let out = output("pactl", &["set-source-port", &device, port]).await?;
+                    if !out.status.success() {
+                        return Err("Could not activate the connected microphone. Reconnect your headset and try again.".into());
+                    }
+                }
+            }
+            Ok(prepared(Some(device), None))
+        }
+        InputPlan::Unavailable => {
+            Err("No microphone is available. Check that one is connected, then try again.".into())
+        }
         InputPlan::Switch { identity, switch } => {
             if switch_card_profile(&switch.card, &switch.profile)
                 .await
@@ -895,101 +905,24 @@ pub async fn diagnostics(shortcut_registered: bool, shortcut: &str) -> Vec<Diagn
 #[cfg(test)]
 mod microphone_tests {
     use super::*;
+    const INTERNAL: &str = "alsa_input.pci-0000_00_1f.3.analog-stereo";
+    const HEADSET: &str = "bluez_input.AA_BB_CC_DD_EE_FF.0";
+    const SINK: &str = "bluez_output.AA_BB_CC_DD_EE_FF.1";
 
     fn source(name: &str, description: &str) -> AudioSource {
         AudioSource {
             name: name.into(),
             description: description.into(),
+            ..Default::default()
         }
     }
-
-    #[test]
-    fn prefers_bluetooth_input_that_matches_the_default_output() {
-        let sources = vec![
-            source(
-                "alsa_input.pci-0000_00_1f.3.analog-stereo",
-                "Built-in Audio Analog Stereo",
-            ),
-            source("bluez_input.AA_BB_CC_DD_EE_FF.0", "OPPO Enco Buds2"),
-        ];
-        assert_eq!(
-            preferred_source(
-                &sources,
-                Some("alsa_input.pci-0000_00_1f.3.analog-stereo"),
-                Some("bluez_output.AA_BB_CC_DD_EE_FF.1"),
-            ),
-            Some("bluez_input.AA_BB_CC_DD_EE_FF.0".into())
-        );
+    fn laptop() -> AudioSource {
+        source(INTERNAL, "Built-in Audio Analog Stereo")
     }
-
-    #[test]
-    fn falls_back_to_the_default_when_no_headset_is_connected() {
-        let sources = vec![source(
-            "alsa_input.pci-0000_00_1f.3.analog-stereo",
-            "Built-in Audio Analog Stereo",
-        )];
-        assert_eq!(
-            preferred_source(
-                &sources,
-                Some("alsa_input.pci-0000_00_1f.3.analog-stereo"),
-                Some("alsa_output.pci-0000_00_1f.3.analog-stereo"),
-            ),
-            Some("alsa_input.pci-0000_00_1f.3.analog-stereo".into())
-        );
-    }
-
-    #[test]
-    fn ignores_monitor_sources() {
-        let sources = vec![
-            source(
-                "bluez_output.AA_BB_CC_DD_EE_FF.1.monitor",
-                "Monitor of Buds",
-            ),
-            source(
-                "alsa_input.pci-0000_00_1f.3.analog-stereo",
-                "Built-in Audio Analog Stereo",
-            ),
-        ];
-        assert_eq!(
-            preferred_source(&sources, None, None),
-            Some("alsa_input.pci-0000_00_1f.3.analog-stereo".into())
-        );
-    }
-
-    #[test]
-    fn finds_a_connected_bluetooth_card_and_prefers_the_compatible_codec() {
-        let cards = vec![serde_json::json!({
-            "name": "bluez_card.AA_BB_CC_DD_EE_FF",
-            "active_profile": "a2dp-sink",
-            "profiles": {
-                "a2dp-sink": { "sources": 0, "available": true },
-                "headset-head-unit-cvsd": { "sources": 1, "available": true },
-                "headset-head-unit-msbc": { "sources": 1, "available": true }
-            }
-        })];
-        let switch = find_bluetooth_switch(&cards, Some("aa_bb_cc_dd_ee_ff")).unwrap();
-        assert_eq!(switch.card, "bluez_card.AA_BB_CC_DD_EE_FF");
-        assert_eq!(switch.profile, "headset-head-unit-cvsd");
-        assert_eq!(switch.previous_profile, "a2dp-sink");
-    }
-
-    #[test]
-    fn does_not_switch_a_card_already_in_headset_mode() {
-        let cards = vec![serde_json::json!({
-            "name": "bluez_card.AA_BB_CC_DD_EE_FF",
-            "active_profile": "headset-head-unit-msbc",
-            "profiles": {
-                "headset-head-unit-msbc": { "sources": 1, "available": true }
-            }
-        })];
-        assert!(find_bluetooth_switch(&cards, None).is_none());
-    }
-
     fn a2dp_card() -> serde_json::Value {
         serde_json::json!({
             "name": "bluez_card.AA_BB_CC_DD_EE_FF",
             "active_profile": "a2dp-sink",
-            "properties": { "device.description": "OPPO Enco Buds2" },
             "profiles": {
                 "a2dp-sink": { "sources": 0, "available": true },
                 "headset-head-unit-cvsd": { "sources": 1, "available": true },
@@ -997,247 +930,206 @@ mod microphone_tests {
             }
         })
     }
-
-    #[test]
-    fn readiness_requires_the_requested_card_to_report_a_headset_profile() {
-        let mut card = a2dp_card();
-        assert!(!bluetooth_profile_active(
-            &[card.clone()],
-            "bluez_card.AA_BB_CC_DD_EE_FF",
-            "headset-head-unit-cvsd",
-        ));
-        card["active_profile"] = serde_json::Value::String("headset-head-unit-cvsd".into());
-        assert!(bluetooth_profile_active(
-            &[card.clone()],
-            "bluez_card.AA_BB_CC_DD_EE_FF",
-            "headset-head-unit-cvsd",
-        ));
-        card["active_profile"] = serde_json::Value::String("headset-head-unit-msbc".into());
-        assert!(bluetooth_profile_active(
-            &[card],
-            "bluez_card.AA_BB_CC_DD_EE_FF",
-            "headset-head-unit-cvsd",
-        ));
+    fn wired(connected: bool) -> AudioSource {
+        serde_json::from_value(serde_json::json!({
+            "name": INTERNAL, "description": "Built-in Audio Analog Stereo",
+            "active_port": "analog-input-internal-mic",
+            "ports": [
+                { "name": "analog-input-internal-mic", "priority": 8900, "availability": "availability unknown" },
+                { "name": "analog-input-mic", "priority": 8700,
+                  "availability": if connected { "available" } else { "not available" } }
+            ]
+        })).unwrap()
     }
 
     #[test]
-    fn an_explicit_missing_card_never_switches_a_different_bluetooth_headset() {
-        let cards = vec![a2dp_card()];
-        assert!(find_bluetooth_switch(&cards, Some("00_11_22_33_44_55")).is_none());
-        let plan = plan_input(
-            "bluetooth:bluez_card.00_11_22_33_44_55",
-            &[source(
-                "alsa_input.pci-0000_00_1f.3.analog-stereo",
-                "Built-in Audio Analog Stereo",
-            )],
-            &cards,
-            Some("alsa_input.pci-0000_00_1f.3.analog-stereo"),
-            None,
-        );
-        assert_eq!(plan, InputPlan::Unavailable);
-    }
-
-    #[test]
-    fn automatic_never_switches_an_a2dp_card_into_call_mode() {
-        let sources = vec![
-            source(
-                "alsa_input.pci-0000_00_1f.3.analog-stereo",
-                "Built-in Audio Analog Stereo",
-            ),
-            source("bluez_input.AA_BB_CC_DD_EE_FF.0", "OPPO Enco Buds2"),
-        ];
-        let cards = vec![a2dp_card()];
-        let automatic = automatic_source(
-            &sources,
-            Some("bluez_input.AA_BB_CC_DD_EE_FF.0"),
-            Some("bluez_output.AA_BB_CC_DD_EE_FF.1"),
-        );
+    fn automatic_uses_bluetooth_even_when_linux_defaults_to_the_laptop() {
+        let sources = [laptop(), source(HEADSET, "OPPO Enco Buds2")];
         assert_eq!(
-            automatic,
-            Some("alsa_input.pci-0000_00_1f.3.analog-stereo".into())
-        );
-        assert_eq!(
-            plan_input(
-                "",
-                &sources,
-                &cards,
-                Some("bluez_input.AA_BB_CC_DD_EE_FF.0"),
-                Some("bluez_output.AA_BB_CC_DD_EE_FF.1"),
-            ),
-            InputPlan::Use("alsa_input.pci-0000_00_1f.3.analog-stereo".into())
+            plan_input(&sources, &[a2dp_card()], Some(INTERNAL), Some(SINK)),
+            InputPlan::Use(HEADSET.into())
         );
     }
-
     #[test]
-    fn automatic_excludes_pulseaudio_bluetooth_source_names_too() {
-        let sources = vec![
-            source(
-                "alsa_input.pci-0000_00_1f.3.analog-stereo",
-                "Built-in Audio Analog Stereo",
-            ),
-            source("bluez_source.AA_BB_CC_DD_EE_FF", "OPPO Enco Buds2"),
-        ];
+    fn automatic_opens_the_active_a2dp_headsets_hidden_microphone() {
         assert_eq!(
-            automatic_source(&sources, Some("bluez_source.AA_BB_CC_DD_EE_FF"), None),
-            Some("alsa_input.pci-0000_00_1f.3.analog-stereo".into())
-        );
-        assert_eq!(
-            plan_input(
-                "bluez_source.AA_BB_CC_DD_EE_FF",
-                &sources,
-                &[a2dp_card()],
-                Some("alsa_input.pci-0000_00_1f.3.analog-stereo"),
-                None,
-            ),
-            InputPlan::Use("bluez_source.AA_BB_CC_DD_EE_FF".into())
-        );
-    }
-
-    #[test]
-    fn automatic_still_uses_a_wired_or_usb_headset() {
-        let sources = vec![
-            source(
-                "alsa_input.pci-0000_00_1f.3.analog-stereo",
-                "Built-in Audio Analog Stereo",
-            ),
-            source("alsa_input.usb-Jabra_Headset-00", "Jabra Headset"),
-        ];
-        assert_eq!(
-            automatic_source(
-                &sources,
-                Some("alsa_input.pci-0000_00_1f.3.analog-stereo"),
-                None,
-            ),
-            Some("alsa_input.usb-Jabra_Headset-00".into())
-        );
-    }
-
-    #[test]
-    fn explicit_bluetooth_card_microphone_switches_call_mode() {
-        let sources = vec![source(
-            "alsa_input.pci-0000_00_1f.3.analog-stereo",
-            "Built-in Audio Analog Stereo",
-        )];
-        let plan = plan_input(
-            "bluetooth:bluez_card.AA_BB_CC_DD_EE_FF",
-            &sources,
-            &[a2dp_card()],
-            Some("alsa_input.pci-0000_00_1f.3.analog-stereo"),
-            Some("bluez_output.AA_BB_CC_DD_EE_FF.1"),
-        );
-        assert_eq!(
-            plan,
+            plan_input(&[laptop()], &[a2dp_card()], Some(INTERNAL), Some(SINK)),
             InputPlan::Switch {
                 identity: "aa_bb_cc_dd_ee_ff".into(),
                 switch: BluetoothSwitch {
                     card: "bluez_card.AA_BB_CC_DD_EE_FF".into(),
                     profile: "headset-head-unit-cvsd".into(),
-                    previous_profile: "a2dp-sink".into(),
-                },
+                    previous_profile: "a2dp-sink".into()
+                }
             }
         );
     }
-
     #[test]
-    fn a_saved_bluetooth_input_can_still_be_reopened_explicitly() {
-        let sources = vec![source(
-            "alsa_input.pci-0000_00_1f.3.analog-stereo",
-            "Built-in Audio Analog Stereo",
-        )];
-        let plan = plan_input(
-            "bluez_input.AA_BB_CC_DD_EE_FF.0",
-            &sources,
-            &[a2dp_card()],
-            Some("alsa_input.pci-0000_00_1f.3.analog-stereo"),
-            None,
+    fn automatic_handles_pulseaudio_bluetooth_names_and_multiple_headsets() {
+        let first = source(HEADSET, "First headset");
+        let second = source(
+            "bluez_source.11_22_33_44_55_66.headset_head_unit",
+            "Second headset",
         );
-        assert!(matches!(plan, InputPlan::Switch { .. }));
-    }
-
-    #[test]
-    fn an_explicit_available_bluetooth_source_is_used_without_a_switch() {
-        let sources = vec![source("bluez_input.AA_BB_CC_DD_EE_FF.0", "OPPO Enco Buds2")];
         assert_eq!(
             plan_input(
-                "bluez_input.AA_BB_CC_DD_EE_FF.0",
-                &sources,
-                &[serde_json::json!({
-                    "name": "bluez_card.AA_BB_CC_DD_EE_FF",
-                    "active_profile": "headset-head-unit-msbc",
-                    "profiles": { "headset-head-unit-msbc": { "sources": 1, "available": true } }
-                })],
-                None,
-                None,
+                &[laptop(), first, second.clone()],
+                &[],
+                Some(INTERNAL),
+                Some("bluez_sink.11_22_33_44_55_66.a2dp_sink")
             ),
-            InputPlan::Use("bluez_input.AA_BB_CC_DD_EE_FF.0".into())
+            InputPlan::Use(second.name)
         );
     }
-
     #[test]
-    fn a_missing_selected_microphone_fails_instead_of_switching_silently() {
-        let sources = vec![source(
-            "alsa_input.pci-0000_00_1f.3.analog-stereo",
-            "Built-in Audio Analog Stereo",
-        )];
+    fn active_a2dp_headset_wins_over_another_headsets_existing_source() {
+        assert!(
+            matches!(plan_input(&[source("bluez_input.11_22_33_44_55_66.0", "Other headset")], &[a2dp_card()], None, Some(SINK)), InputPlan::Switch { identity, .. } if identity == "aa_bb_cc_dd_ee_ff")
+        );
+    }
+    #[test]
+    fn connected_headset_is_found_before_linux_updates_its_defaults() {
+        assert!(matches!(
+            plan_input(&[laptop()], &[a2dp_card()], Some(INTERNAL), None),
+            InputPlan::Switch { .. }
+        ));
+    }
+    #[test]
+    fn usb_and_wired_headsets_win_over_the_laptop_default() {
+        let usb = source("alsa_input.usb-Jabra-00.analog-stereo", "Jabra");
+        assert_eq!(
+            plan_input(&[laptop(), usb.clone()], &[], Some(INTERNAL), None),
+            InputPlan::Use(usb.name)
+        );
+        let wired = wired(true);
+        assert!(is_headset_source(&wired));
+        assert_eq!(preferred_port(&wired), Some("analog-input-mic"));
+        assert_eq!(
+            plan_input(&[wired], &[], Some(INTERNAL), None),
+            InputPlan::Use(INTERNAL.into())
+        );
+    }
+    #[test]
+    fn unplugging_wired_headsets_restores_the_internal_mic_port() {
+        let mut input = wired(false);
+        input.active_port = Some("analog-input-mic".into());
+        assert!(!is_headset_source(&input));
+        assert_eq!(preferred_port(&input), Some("analog-input-internal-mic"));
+    }
+    #[test]
+    fn an_active_external_jack_without_availability_reporting_is_preserved() {
+        let mut input = wired(true);
+        input.ports[1].name = "analog-input-headphone-mic".into();
+        input.ports[1].availability = "availability unknown".into();
+        input.active_port = Some("analog-input-headphone-mic".into());
+        assert_eq!(preferred_port(&input), Some("analog-input-headphone-mic"));
+        assert!(is_headset_source(&input));
+    }
+    #[test]
+    fn pulseaudio_profile_names_are_activated_and_recognized() {
+        let mut card = a2dp_card();
+        card["active_profile"] = serde_json::json!("a2dp_sink");
+        card["profiles"] = serde_json::json!({
+            "headset_head_unit": { "sources": 1, "available": true }
+        });
+        let switch = find_bluetooth_switch(&[card.clone()], None).unwrap();
+        assert_eq!(switch.profile, "headset_head_unit");
+        card["active_profile"] = serde_json::json!("headset_head_unit");
+        assert!(bluetooth_profile_active(
+            &[card],
+            &switch.card,
+            &switch.profile
+        ));
+    }
+    #[test]
+    fn unplugging_headsets_falls_back_to_the_laptop_not_loopback_or_monitors() {
+        let sources = [
+            source(
+                "alsa_input.platform-snd_aloop.0.analog-stereo",
+                "Loopback Analog Stereo",
+            ),
+            source(
+                "bluez_output.AA_BB_CC_DD_EE_FF.1.monitor",
+                "Headset monitor",
+            ),
+            laptop(),
+        ];
         assert_eq!(
             plan_input(
-                "alsa_input.disconnected",
                 &sources,
                 &[],
-                Some("alsa_input.pci-0000_00_1f.3.analog-stereo"),
-                None,
+                Some("bluez_input.disconnected.0"),
+                Some(SINK)
             ),
-            InputPlan::Unavailable
-        );
-        assert!(
-            unavailable_microphone("alsa_input.disconnected", &sources, &[])
-                .contains("selected microphone is unavailable")
+            InputPlan::Use(INTERNAL.into())
         );
     }
-
     #[test]
-    fn automatic_with_only_bluetooth_inputs_reports_an_actionable_error() {
-        let sources = vec![source("bluez_input.AA_BB_CC_DD_EE_FF.0", "OPPO Enco Buds2")];
+    fn unavailable_ports_and_playback_only_headphones_do_not_block_the_laptop() {
+        let mut card = a2dp_card();
+        card["profiles"] = serde_json::json!({ "a2dp-sink": { "sources": 0, "available": true } });
+        let unavailable: AudioSource = serde_json::from_value(serde_json::json!({"name":"alsa_input.usb-missing", "ports":[{"name":"mic", "availability":"not available"}]})).unwrap();
         assert_eq!(
             plan_input(
-                "",
-                &sources,
-                &[a2dp_card()],
-                Some("bluez_input.AA_BB_CC_DD_EE_FF.0"),
-                Some("bluez_output.AA_BB_CC_DD_EE_FF.1"),
+                &[unavailable, laptop()],
+                &[card],
+                Some(INTERNAL),
+                Some(SINK)
             ),
-            InputPlan::Unavailable
-        );
-        assert!(unavailable_microphone("", &sources, &[a2dp_card()])
-            .contains("does not start Bluetooth call mode"));
-    }
-
-    #[test]
-    fn automatic_with_no_sources_but_an_a2dp_card_reports_call_mode() {
-        assert!(unavailable_microphone("", &[], &[a2dp_card()])
-            .contains("does not start Bluetooth call mode"));
-        assert_eq!(
-            unavailable_microphone("", &[], &[]),
-            "No microphone is available. Check that one is connected, then try again."
+            InputPlan::Use(INTERNAL.into())
         );
     }
-
     #[test]
-    fn a_connected_off_card_can_be_selected_and_restores_off() {
+    fn off_cards_are_not_automatically_woken_and_missing_cards_do_not_match() {
         let mut card = a2dp_card();
-        card["active_profile"] = serde_json::Value::String("off".into());
+        assert!(find_bluetooth_switch(&[card.clone()], Some("00_11_22_33_44_55")).is_none());
+        card["active_profile"] = serde_json::json!("off");
         assert_eq!(
-            bluetooth_card_microphones(&[card.clone()]),
-            vec![Microphone {
-                id: "bluetooth:bluez_card.AA_BB_CC_DD_EE_FF".into(),
-                name: "OPPO Enco Buds2 microphone (call mode)".into(),
-            }]
+            plan_input(&[laptop()], &[card], Some(INTERNAL), None),
+            InputPlan::Use(INTERNAL.into())
         );
-        let switch = find_bluetooth_switch(&[card], Some("aa_bb_cc_dd_ee_ff")).unwrap();
-        assert_eq!(switch.previous_profile, "off");
-        assert_eq!(switch.profile, "headset-head-unit-cvsd");
     }
-
+    #[test]
+    fn existing_call_mode_is_preserved_and_empty_input_is_reported() {
+        let mut card = a2dp_card();
+        card["active_profile"] = serde_json::json!("headset-head-unit-msbc");
+        assert!(find_bluetooth_switch(&[card.clone()], None).is_none());
+        assert!(bluetooth_profile_active(
+            &[card],
+            "bluez_card.AA_BB_CC_DD_EE_FF",
+            "headset-head-unit-cvsd"
+        ));
+        assert_eq!(plan_input(&[], &[], None, None), InputPlan::Unavailable);
+    }
+    #[test]
+    fn an_existing_headset_profile_waits_for_its_source_instead_of_using_the_laptop() {
+        let mut card = a2dp_card();
+        card["active_profile"] = serde_json::json!("headset-head-unit-msbc");
+        assert!(matches!(
+            plan_input(&[laptop()], &[card], Some(INTERNAL), Some(SINK)),
+            InputPlan::Switch { switch, .. }
+                if switch.profile == "headset-head-unit-msbc"
+                    && switch.previous_profile == "headset-head-unit-msbc"
+        ));
+    }
+    #[test]
+    fn active_usb_output_and_default_external_input_break_ties() {
+        let first = source("alsa_input.usb-First.analog-stereo", "First");
+        let second = source("alsa_input.usb-Second.analog-stereo", "Second");
+        let sources = [first.clone(), second.clone(), laptop()];
+        assert_eq!(
+            preferred_source(
+                &sources,
+                Some(&first.name),
+                Some("alsa_output.usb-Second.analog-stereo")
+            ),
+            Some(second.name.clone())
+        );
+        assert_eq!(
+            preferred_source(&sources, Some(&second.name), None),
+            Some(second.name)
+        );
+    }
     #[tokio::test]
     async fn bluetooth_readiness_returns_once_stable_within_the_budget() {
         let started = std::time::Instant::now();
@@ -1273,29 +1165,23 @@ mod microphone_tests {
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
-    #[test]
-    fn bluetooth_cards_offer_an_explicit_call_mode_microphone() {
-        let microphones = bluetooth_card_microphones(&[a2dp_card()]);
+    // Run explicitly on a desktop with a connected headset; no audio is recorded.
+    #[tokio::test]
+    #[ignore = "requires the desktop audio service and changes the headset profile temporarily"]
+    async fn real_headset_route_is_prepared_and_playback_is_restored() {
+        let sink = default_sink().await.expect("default output");
+        let identity = bluetooth_sink_identity(&sink).expect("Bluetooth output must be connected");
+        let input = prepare_input()
+            .await
+            .expect("automatic headset preparation");
+        let selected = input.device.as_deref().and_then(bluetooth_source_identity);
+        let restore = restore_card_profile(input.restore_profile).await;
         assert_eq!(
-            microphones,
-            vec![Microphone {
-                id: "bluetooth:bluez_card.AA_BB_CC_DD_EE_FF".into(),
-                name: "OPPO Enco Buds2 microphone (call mode)".into(),
-            }]
+            selected.as_deref(),
+            Some(identity.as_str()),
+            "must route to the active headset"
         );
-        let already_call_mode = serde_json::json!({
-            "name": "bluez_card.AA_BB_CC_DD_EE_FF",
-            "active_profile": "headset-head-unit-msbc",
-            "properties": { "device.description": "OPPO Enco Buds2" },
-            "profiles": { "headset-head-unit-msbc": { "sources": 1, "available": true } }
-        });
-        assert!(bluetooth_card_microphones(&[already_call_mode]).is_empty());
-        let no_microphone = serde_json::json!({
-            "name": "bluez_card.AA_BB_CC_DD_EE_FF",
-            "active_profile": "a2dp-sink",
-            "profiles": { "a2dp-sink": { "sources": 0, "available": true } }
-        });
-        assert!(bluetooth_card_microphones(&[no_microphone]).is_empty());
+        assert!(restore.is_none(), "{restore:?}");
     }
 }
 

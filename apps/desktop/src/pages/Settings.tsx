@@ -6,7 +6,7 @@ import { api, native, useRecording, useSession } from '../lib/api';
 import { captureShortcut } from '../lib/shortcuts';
 import { cn } from '../lib/utils';
 import { settingsSchema, type Bootstrap, type Settings } from '../lib/types';
-import { Button, IconButton, Toggle } from '../components/ui';
+import { Button, Toggle } from '../components/ui';
 import { FieldRow, PageHeader, SectionHeader } from '../components/layout';
 import { Label } from '../components/ui/label';
 import { AccountDictionaryEditor } from '../components/account-dictionary';
@@ -145,7 +145,6 @@ function Preferences({
   const client = useQueryClient();
   const recording = useRecording();
   const { data: session } = useSession();
-  const microphones = useQuery({ queryKey: ['microphones'], queryFn: api.microphones });
   const save = useMutation({
     mutationFn: api.settings,
     onSuccess: () => {
@@ -181,53 +180,10 @@ function Preferences({
         className="settings-section"
       >
         <SectionHeader title="Voice & language" />
-        <FieldRow label="Microphone" htmlFor="microphone">
-          <div className="flex shrink-0 items-center gap-1.5 max-md:w-full max-md:max-w-full">
-            <Select
-              value={draft.microphone || '__default'}
-              onValueChange={(v) => set('microphone', v === '__default' ? '' : v)}
-              disabled={active}
-            >
-              <SelectTrigger id="microphone" aria-label="Microphone">
-                <SelectValue placeholder="Automatic (best available)" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__default">Automatic (best available)</SelectItem>
-                {microphones.data?.map((m) => (
-                  <SelectItem key={m.id} value={m.id}>
-                    {m.name}
-                  </SelectItem>
-                ))}
-                {draft.microphone && !microphones.data?.some((m) => m.id === draft.microphone) && (
-                  <SelectItem value={draft.microphone}>Saved microphone (not connected)</SelectItem>
-                )}
-              </SelectContent>
-            </Select>
-            <IconButton
-              type="button"
-              label="Refresh microphones"
-              onClick={() => void microphones.refetch()}
-              disabled={microphones.isFetching}
-            >
-              <ArrowsClockwiseIcon
-                size={16}
-                className={microphones.isFetching ? 'animate-spin' : ''}
-                aria-hidden="true"
-              />
-            </IconButton>
-          </div>
-        </FieldRow>
-        <p className="mt-2 text-caption text-muted">
-          Automatic uses a connected USB or wired headset microphone and otherwise the laptop
-          microphone. Bluetooth earbuds stay in high-quality playback mode; choose a Bluetooth
-          microphone to switch them to call mode for dictation. Call mode is narrowband and may be
-          unreliable on some Linux adapters.
+        <p className="text-caption text-muted">
+          VoxType uses your connected headset microphone automatically, then the built-in microphone
+          when no headset input is available.
         </p>
-        {microphones.isError && (
-          <p className="mt-2 text-ui text-danger">
-            VoxType couldn’t list microphones. Check that one is connected, then refresh.
-          </p>
-        )}
         <div className="mt-4 flex flex-wrap items-center gap-3 rounded-control bg-subtle px-3 py-2.5">
           <div className="mr-auto flex items-center gap-2 text-caption text-muted">
             <MicrophoneIcon size={16} aria-hidden="true" />

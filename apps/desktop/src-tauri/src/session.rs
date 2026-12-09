@@ -20,7 +20,7 @@ pub enum Control {
     Cancel,
 }
 
-const BLUETOOTH_UNSTABLE: &str = "The Bluetooth microphone signal became unstable. Your partial text and recording are saved; choose Automatic or your laptop microphone and try again.";
+const BLUETOOTH_UNSTABLE: &str = "The Bluetooth microphone signal became unstable. Your partial text and recording are saved; reconnect the headset and try again.";
 
 pub async fn signal(app: &AppHandle, control: Control) -> Result<(), String> {
     let sender = app
@@ -87,12 +87,7 @@ pub async fn start(app: AppHandle, test: bool, external: bool) -> Result<(), Str
         *control = Some(tx);
     }
     // Open capture before window work or network/keyring waits.
-    let capture = match audio::start_recording(
-        &settings.microphone,
-        recording.as_ref().map(|r| r.writer.clone()),
-    )
-    .await
-    {
+    let capture = match audio::start_recording(recording.as_ref().map(|r| r.writer.clone())).await {
         Ok(capture) => capture,
         Err(error) => {
             if let Ok(mut control) = app.state::<AppState>().control.lock() {
@@ -600,7 +595,7 @@ async fn run_inner(
                     snapshot.elapsed_ms = started.elapsed().as_millis() as u64;
                     publish(app, snapshot);
                 },
-                _ = tokio::time::sleep(Duration::from_secs(5)) => return Err("No audio arrived. Check the selected microphone.".into()),
+                _ = tokio::time::sleep(Duration::from_secs(5)) => return Err("No audio arrived. Check that your microphone is connected.".into()),
                 _ = tokio::time::sleep_until(tokio::time::Instant::from_std(started + Duration::from_secs(30))) => return Ok(true),
             }
         }
@@ -773,7 +768,7 @@ async fn prepare_stream(
                 },
                 None => return Err("The microphone stopped unexpectedly.".into()),
             },
-            _ = tokio::time::sleep_until(last_audio + Duration::from_secs(5)), if !audio_done => return Err("No audio arrived. Check the selected microphone.".into()),
+            _ = tokio::time::sleep_until(last_audio + Duration::from_secs(5)), if !audio_done => return Err("No audio arrived. Check that your microphone is connected.".into()),
         }
         // Reap parec and restore A2DP as soon as the queue is drained, before
         // waiting for the remote socket to finish or for cleanup.

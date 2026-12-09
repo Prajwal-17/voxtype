@@ -125,10 +125,9 @@ pub fn capture_latency_ms(bluetooth: bool) -> u32 {
 }
 
 pub async fn start_recording(
-    device: &str,
     recording: Option<crate::recordings::SharedWriter>,
 ) -> Result<Capture, String> {
-    let prepared = desktop::prepare_input(device).await?;
+    let prepared = desktop::prepare_input().await?;
     let bluetooth = prepared.bluetooth;
     let restore_profile = prepared.restore_profile;
     let mut cmd = Command::new("parec");

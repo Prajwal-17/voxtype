@@ -6,23 +6,23 @@ the transcription session never sees a device-specific format.
 
 ## Route policy
 
-Desktop **Automatic (best available)** uses a connected USB or wired headset
-microphone and otherwise the system microphone. It does not change a Bluetooth
-card's profile, so earbuds stay on A2DP for playback. A Bluetooth card that
-offers a usable headset profile also appears as **<device> microphone (call
-mode)** in Settings and the tray, including when the card is currently off. That
-explicit choice switches the card to HFP for the take and restores the previous
-profile afterward, whether that was A2DP or off.
+Desktop automatically uses the microphone of the connected headset, preferring
+the device used for playback. USB and wired headset inputs take priority over the
+built-in microphone, including wired jacks exposed as ports on the built-in audio
+source. Unavailable jack ports and monitor/loopback sources are excluded. With no
+headset input, capture uses the system microphone. The route is resolved before
+every recording, so reconnecting devices needs no saved selection or refresh.
 
-An explicitly selected microphone must be used or the take fails with an
-actionable error. It never falls back silently to a different device while the
-Home screen still names the selected one.
+A Bluetooth headset in A2DP is switched to a microphone-capable HFP profile for
+the take and its previous playback profile is restored afterward. Headphones
+without a microphone and cards switched off are skipped. If activating a selected
+headset fails, capture reports the failure instead of silently using the laptop.
 
 Android prefers a USB or wired headset input and otherwise the built-in
 microphone. `AudioRecord.setPreferredDevice` pins that choice, and the recorder
 updates its health monitor if Android still reports a Bluetooth route.
 
-## Why Bluetooth capture is opt-in
+## Bluetooth transport reliability
 
 HFP/HSP carries a microphone over SCO. It is narrowband by design, and the
 Linux/PipeWire and Android HAL paths have documented failure modes where SCO
@@ -34,8 +34,7 @@ corrupt samples and cannot recover the words.
 
 Consequently:
 
-- Automatic mode never starts Bluetooth call mode.
-- Explicit call mode prefers CVSD over mSBC. mSBC is clearer but has a wider
+- Desktop call mode prefers CVSD over mSBC. mSBC is clearer but has a wider
   reported set of adapter/BlueZ interoperability failures. The quality tradeoff
   is intentional.
 - After switching profiles, the desktop waits for the card's active profile and
@@ -56,15 +55,16 @@ Consequently:
 
 ## Verification
 
-Desktop tests cover automatic source selection, explicit call-mode planning,
-off-card restore, explicit-unavailable failures, the shared readiness deadline,
-profile choice, and the digital-burst detector. Android tests cover the same
-input policy and a burst detector that aggregates partial reads into fixed
-frames. Neither test suite can prove a particular Bluetooth adapter works; that
+Desktop tests cover automatic Bluetooth profile switching, multiple headsets,
+USB and wired jack detection, disconnected-device fallback, the shared readiness
+deadline, playback restoration, and the digital-burst detector. An ignored hardware
+test prepares the active Bluetooth headset and restores playback without recording.
+Android tests cover input policy and a burst detector that aggregates partial reads.
+Neither test suite can prove a particular Bluetooth adapter works; that
 requires the device and a real SCO link. A healthy capture has ordinary speech
 energy and very few exact zero samples; a failing SCO capture is mostly exact
 zeros with bursts.
 
-When a Bluetooth microphone fails, use Automatic or the laptop/phone microphone
-for reliable dictation. The application cannot repair a corrupted kernel SCO
+When a Bluetooth microphone fails, reconnect it or disconnect it to use the
+built-in microphone. The application cannot repair a corrupted kernel SCO
 transport.

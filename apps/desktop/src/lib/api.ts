@@ -28,7 +28,6 @@ import {
   type Diagnostic,
   type HistoryItem,
   type LocalRecording,
-  type Microphone,
   type Session,
   type Settings,
 } from './types';
@@ -130,7 +129,6 @@ export const api = {
     command<string>('regenerate_transcript', { id, expectedUserId }),
   exportRecording: (id: string) => command<void>('export_recording', { id }),
   exportDiagnostics: () => command<void>('export_local_diagnostics'),
-  microphones: () => (native ? command<Microphone[]>('get_microphones') : Promise.resolve([])),
   diagnostics: () =>
     native
       ? command<Diagnostic[]>('get_diagnostics')
@@ -245,7 +243,6 @@ export function useNativeEvents() {
           'settings-changed',
           () => {
             void client.invalidateQueries({ queryKey: ['bootstrap'] });
-            void client.invalidateQueries({ queryKey: ['microphones'] });
           },
         ],
         ['app-error', (data: unknown) => toast.error(String(data))],

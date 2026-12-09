@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub language: String,
-    pub microphone: String,
     pub auto_paste: bool,
     pub cleanup_enabled: bool,
     pub voice_detection: bool,
@@ -15,7 +14,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: "en".into(),
-            microphone: String::new(),
             auto_paste: true,
             cleanup_enabled: false,
             voice_detection: true,
@@ -32,9 +30,6 @@ impl Settings {
         .contains(&self.language.as_str())
         {
             return Err("Choose a supported transcription language.".into());
-        }
-        if self.microphone.len() > 512 || self.microphone.contains('\0') {
-            return Err("Invalid microphone name.".into());
         }
         if self.vocabulary.len() > 100
             || self
@@ -129,12 +124,6 @@ pub struct AuthUser {
     pub image: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
-pub struct Microphone {
-    pub id: String,
-    pub name: String,
-}
-
 #[derive(Serialize)]
 pub struct Diagnostic {
     pub name: String,
@@ -147,4 +136,22 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::Settings;
+
+    #[test]
+    fn old_saved_microphone_choices_do_not_override_automatic_routing() {
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "language": "hi", "microphone": "alsa_input.old-laptop", "autoPaste": false
+        }))
+        .unwrap();
+        settings.validate().unwrap();
+        let saved = serde_json::to_value(settings).unwrap();
+        assert!(saved.get("microphone").is_none());
+        assert_eq!(saved["language"], "hi");
+        assert_eq!(saved["autoPaste"], false);
+    }
 }

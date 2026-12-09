@@ -14,24 +14,19 @@ Microphone access uses `pulseaudio-utils`; account storage needs `gnome-keyring`
 Automatic paste uses `xdotool` on X11 or `ydotool` with a running `ydotoold` and
 access to `/dev/uinput` on Wayland.
 
-## Microphone selection
+## Microphone routing
 
-The default **Automatic (best available)** mode uses a connected USB or wired
-headset microphone and otherwise the laptop microphone. It never changes a
-Bluetooth card's profile: earbuds stay in high-quality A2DP playback mode.
+VoxType automatically uses a connected headset microphone and falls back to the
+built-in microphone when no external input is available. It checks connected
+inputs and jack availability before every recording; no microphone selection is
+required. When multiple inputs exist, the headset used for playback takes priority,
+then the default external input and other connected headset microphones.
 
-The tray menu and Settings also list a **microphone (call mode)** entry for each
-connected Bluetooth card that offers a usable headset profile, including a card
-currently switched off. Choosing it switches that card to HFP for the dictation
-and restores the previous profile (A2DP or off) as soon as capture drains, before
-remote finalization. An explicit choice that cannot be used fails with an
-actionable message instead of silently using another microphone. HFP capture is
-narrowband, and some Linux adapters/kernels corrupt SCO packets or deliver
-digital bursts instead of speech. VoxType asks for the more compatible CVSD
-codec first, waits for the card and source to settle, buffers Bluetooth capture
-more deeply, and ends a take with a clear message if the captured stream
-degrades. If that happens, choose Automatic or the laptop microphone; the
-platform defect cannot be repaired from the application. See
+Bluetooth headsets in playback-only A2DP mode are switched to HFP for capture,
+then their previous playback profile is restored as soon as capture drains.
+VoxType keeps the compatible CVSD codec preference, waits for the transport to
+settle, and monitors capture for corrupt audio. A failed headset activation is
+reported instead of silently recording from the laptop. See
 [audio capture and recovery](../../docs/AUDIO.md).
 
 ## Development
