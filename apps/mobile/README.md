@@ -20,8 +20,9 @@ APP_VARIANT=development pnpm exec turbo run android --filter=@voxtype/mobile
 ```
 
 Installs **VoxType Dev** and starts Metro. Development uses `http://localhost:8787`;
-set `EXPO_PUBLIC_API_URL` to use another API. The API's `AUTH_URL` must also be
-reachable from the phone for Google sign-in.
+enter any valid email address to sign in directly. `adb reverse` makes the local
+API reachable from the phone without an OAuth tunnel. Set `EXPO_PUBLIC_API_URL`
+to use another API; public APIs and production apps require Google OAuth.
 
 Sign in, grant microphone permission, and enable **VoxType Dev voice bubble** in
 Android accessibility settings.

@@ -1,5 +1,7 @@
 BETTER_AUTH_SECRET=
-GOOGLE_CLIENT_ID=
-GOOGLE_CLIENT_SECRET=
 DEEPGRAM_API_KEY=
 OPENCODE_API_KEY=
+
+# Required in production; local email sign-in does not use Google OAuth.
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=

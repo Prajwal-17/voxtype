@@ -10,6 +10,7 @@ import {
   handleAuthRequest,
   startDesktopAuth,
   startMobileAuth,
+  signInLocal,
 } from './modules/auth/auth.controller';
 import { requireAuth } from './modules/auth/auth.middleware';
 import { dictationController } from './modules/dictations/dictation.controller';
@@ -70,6 +71,7 @@ app.get('/health', async (c) => {
 });
 
 app.get('/api/desktop-auth/start', startDesktopAuth);
+app.post('/api/local-auth/sign-in', bodyLimit({ maxSize: 4096 }), signInLocal);
 app.get('/api/desktop-auth/callback', finishDesktopAuth);
 app.get('/api/mobile-auth/start', startMobileAuth);
 app.get('/api/mobile-auth/callback', finishMobileAuth);

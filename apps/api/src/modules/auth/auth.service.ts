@@ -1,11 +1,28 @@
 import { betterAuth } from 'better-auth';
+import { makeSignature } from 'better-auth/crypto';
 import { bearer } from 'better-auth/plugins';
 import { oneTimeToken } from 'better-auth/plugins/one-time-token';
 import { ApiError } from '../../shared/errors/api-error';
-import { apiEnvironment } from '../../shared/runtime/environment';
-import { createAuthRepository } from './auth.repository';
+import { apiEnvironment, localEmailSignInAllowed } from '../../shared/runtime/environment';
+import { createAuthRepository, findOrCreateLocalUser } from './auth.repository';
 import type { BackgroundContext, DesktopAuthCallback } from './auth.types';
 import { normalizeEmail, parseCommaSeparated } from './auth.utils';
+import { localEmailSignInSchema } from './auth.validation';
+
+export async function localEmailSignIn(env: Env, requestUrl: string, input: unknown) {
+  if (!localEmailSignInAllowed(env.API_URL, requestUrl)) {
+    throw new ApiError(404, 'not_found', 'Route not found.');
+  }
+  const parsed = localEmailSignInSchema.safeParse(input);
+  if (!parsed.success) throw new ApiError(400, 'invalid_email', 'Enter a valid email address.');
+  const user = await findOrCreateLocalUser(env.DB, parsed.data.email);
+  if (!user) throw new ApiError(500, 'sign_in_failed', 'Could not create the local account.');
+  const context = await createAuthService(env).$context;
+  const session = await context.internalAdapter.createSession(user.id);
+  if (!session) throw new ApiError(500, 'sign_in_failed', 'Could not create the local session.');
+  const token = `${session.token}.${await makeSignature(session.token, context.secret)}`;
+  return { token, user: { id: user.id, email: user.email, name: user.name, image: user.image } };
+}
 
 export function createAuthService(env: Env, executionContext?: BackgroundContext) {
   const allowedEmail = normalizeEmail(env.ALLOWED_EMAIL);
@@ -40,14 +57,17 @@ export function createAuthService(env: Env, executionContext?: BackgroundContext
         }
       },
     },
-    socialProviders: {
-      google: {
-        clientId: env.GOOGLE_CLIENT_ID,
-        clientSecret: env.GOOGLE_CLIENT_SECRET,
-        prompt: 'select_account',
-        requireEmailVerification: true,
-      },
-    },
+    socialProviders:
+      env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET
+        ? {
+            google: {
+              clientId: env.GOOGLE_CLIENT_ID,
+              clientSecret: env.GOOGLE_CLIENT_SECRET,
+              prompt: 'select_account',
+              requireEmailVerification: true,
+            },
+          }
+        : {},
     rateLimit: {
       enabled: true,
       window: 60,

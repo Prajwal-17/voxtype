@@ -120,8 +120,9 @@ function useAppStateValue() {
       const next = await currentUser();
       if (disposed || gen !== generation.current) return;
       applyUser(next);
+      // Signed-out screens also need the native app identity to choose the login flow.
+      await refresh();
       if (next) {
-        await refresh();
         void Native.syncVocabulary().catch(() => {});
         void Native.syncTranscripts().catch(() => {
           if (!disposed) notify('Cloud sync unavailable. Try again.', 'error');
@@ -187,9 +188,9 @@ function useAppStateValue() {
       lifecycle.remove();
     };
   }, [available, applyUser, refresh, notify]);
-  const login = () =>
+  const login = (email?: string) =>
     run(async () => {
-      const next = await signIn();
+      const next = await signIn(email);
       applyUser(next);
       await refresh();
       setRevision((n) => n + 1);
@@ -199,6 +200,7 @@ function useAppStateValue() {
       clear();
       await signOut();
       applyUser(null);
+      await refresh();
     });
   const record = () =>
     run(async () => {

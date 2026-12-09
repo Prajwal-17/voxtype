@@ -1,5 +1,8 @@
 import { WarningCircleIcon } from '../components/icons';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Input } from '../components/ui/input';
+import { Label } from '../components/ui/label';
+import { isDevelopment } from '../lib/environment';
 import { Button, Logo } from '../components/ui';
 import { native } from '../lib/api';
 
@@ -37,8 +40,9 @@ export function LoginPage({
   pending: boolean;
   error?: string;
   onRetry?: () => void;
-  onSignIn: () => void;
+  onSignIn: (email?: string) => void;
 }) {
+  const [email, setEmail] = useState('');
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -86,16 +90,50 @@ export function LoginPage({
               </Button>
             )}
 
-            <Button
-              variant="primary"
-              className="mt-6 w-full"
-              onClick={onSignIn}
-              loading={checking || pending}
-              disabled={checking || !native}
+            <form
+              className="mt-6"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!checking && !pending && native)
+                  onSignIn(isDevelopment ? email.trim() : undefined);
+              }}
             >
-              {!checking && !pending && <GoogleMark />}
-              {checking ? 'Loading' : pending ? 'Waiting for Google' : 'Continue with Google'}
-            </Button>
+              {isDevelopment && (
+                <div className="mb-4 space-y-2 text-left">
+                  <Label htmlFor="sign-in-email">Email</Label>
+                  <Input
+                    id="sign-in-email"
+                    type="email"
+                    name="email"
+                    autoComplete="email"
+                    placeholder="you@example.com"
+                    required
+                    maxLength={254}
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                    disabled={checking || pending}
+                  />
+                </div>
+              )}
+              <Button
+                type="submit"
+                variant="primary"
+                className="w-full"
+                loading={checking || pending}
+                disabled={checking || pending || !native}
+              >
+                {!isDevelopment && !checking && !pending && <GoogleMark />}
+                {checking
+                  ? 'Loading'
+                  : pending
+                    ? isDevelopment
+                      ? 'Signing in'
+                      : 'Waiting for Google'
+                    : isDevelopment
+                      ? 'Continue with email'
+                      : 'Continue with Google'}
+              </Button>
+            </form>
             <span className="sr-only" role="status" aria-live="polite">
               {status}
             </span>

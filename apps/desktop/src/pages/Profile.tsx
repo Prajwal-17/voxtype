@@ -1,3 +1,4 @@
+import { isDevelopment } from '../lib/environment';
 import { SignOutIcon } from '../components/icons';
 import { PageHeader } from '../components/layout';
 import { Button } from '../components/ui';
@@ -38,7 +39,7 @@ export function ProfilePage({
         </div>
 
         <div className="border-t border-line py-4 text-ui text-muted">
-          <p>Connected with Google</p>
+          <p>{isDevelopment ? 'Local development account' : 'Connected with Google'}</p>
           <p className="mt-3">
             Transcripts and your personal dictionary sync with your account. Device preferences and
             the newest 10 audio recordings stay on this device.

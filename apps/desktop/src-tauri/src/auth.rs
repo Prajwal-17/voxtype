@@ -78,7 +78,7 @@ pub(crate) async fn speech_request(path: &str) -> Result<reqwest::RequestBuilder
     let token = tokio::time::timeout(Duration::from_secs(6), stored_token())
         .await
         .map_err(|_| "Unlock your login keyring and try again.")??
-        .ok_or("Sign in with Google to use VoxType dictation.")?;
+        .ok_or("Sign in to use VoxType dictation.")?;
     Ok(client()?
         .post(format!("{}/v1/speech/{path}", api_url()))
         .bearer_auth(token))
@@ -148,6 +148,39 @@ pub async fn sign_in(app: AppHandle) -> Result<AuthUser, String> {
         return Err("The sign-in link expired. Please sign in again.".into());
     }
 
+    save_session_response(response).await
+}
+
+fn local_email_enabled(development: bool, api_url: &str) -> bool {
+    development
+        && Url::parse(api_url)
+            .ok()
+            .is_some_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+}
+
+pub async fn sign_in_local(email: &str) -> Result<AuthUser, String> {
+    let api = api_url();
+    if !local_email_enabled(environment::is_development(), &api) {
+        return Err("Email sign-in is only available with the local development API.".into());
+    }
+    let response = client()?
+        .post(format!("{api}/api/local-auth/sign-in"))
+        .json(&serde_json::json!({ "email": email.trim() }))
+        .send()
+        .await
+        .map_err(|_| "Could not reach the local API. Start it and try again.")?;
+    if !response.status().is_success() {
+        let body = response.json::<serde_json::Value>().await.ok();
+        return Err(body
+            .as_ref()
+            .and_then(|body| body["error"]["message"].as_str())
+            .unwrap_or("Local sign-in failed. Check the API and try again.")
+            .to_owned());
+    }
+    save_session_response(response).await
+}
+
+async fn save_session_response(response: reqwest::Response) -> Result<AuthUser, String> {
     let session_token = response
         .headers()
         .get("set-auth-token")
@@ -280,4 +313,27 @@ async fn write_browser_response(
         .write_all(response.as_bytes())
         .await
         .map_err(|_| "The browser confirmation could not be written.".into())
+}
+
+#[cfg(test)]
+mod local_sign_in_tests {
+    use super::local_email_enabled;
+    #[test]
+    fn email_sign_in_requires_a_dev_build_and_a_local_api() {
+        for api in [
+            "http://localhost:8787",
+            "http://127.0.0.1:8787",
+            "http://[::1]:8787",
+        ] {
+            assert!(local_email_enabled(true, api));
+            assert!(!local_email_enabled(false, api));
+        }
+        for api in [
+            "https://api.example.test",
+            "https://localhost.example.test",
+            "invalid",
+        ] {
+            assert!(!local_email_enabled(true, api));
+        }
+    }
 }

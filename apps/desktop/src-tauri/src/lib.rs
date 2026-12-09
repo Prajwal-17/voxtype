@@ -132,8 +132,12 @@ async fn get_auth_user(app: tauri::AppHandle) -> Result<Option<AuthUser>, String
     Ok(user)
 }
 #[tauri::command]
-async fn sign_in_with_google(app: tauri::AppHandle) -> Result<AuthUser, String> {
-    let user = auth::sign_in(app.clone()).await?;
+async fn sign_in(app: tauri::AppHandle, email: Option<String>) -> Result<AuthUser, String> {
+    let user = if environment::is_development() {
+        auth::sign_in_local(email.as_deref().ok_or("Enter your email address.")?).await?
+    } else {
+        auth::sign_in(app.clone()).await?
+    };
     *app.state::<AppState>()
         .user
         .lock()
@@ -586,7 +590,7 @@ pub fn run() {
             dictionary::update_dictionary,
             bootstrap,
             get_auth_user,
-            sign_in_with_google,
+            sign_in,
             sign_out,
             update_settings,
             get_history,

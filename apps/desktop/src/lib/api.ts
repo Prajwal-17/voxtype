@@ -72,7 +72,7 @@ export const api = {
     native
       ? command<AuthUser | null>('get_auth_user')
       : Promise.resolve(browserPreview && !previewSignedOut ? previewUser : null),
-  signInWithGoogle: () => command<AuthUser>('sign_in_with_google'),
+  signIn: (email?: string) => command<AuthUser>('sign_in', { email }),
   signOut: () => (native ? command<void>('sign_out') : Promise.resolve()),
   bootstrap: () =>
     native
@@ -291,7 +291,7 @@ export function useAuthActions() {
   const client = useQueryClient();
   const signIn = useMutation({
     meta: { suppressErrorToast: true },
-    mutationFn: api.signInWithGoogle,
+    mutationFn: api.signIn,
     onSuccess: (user) => {
       client.removeQueries({ queryKey: ['history'] });
       client.removeQueries({ queryKey: ['analytics'] });

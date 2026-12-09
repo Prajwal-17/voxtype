@@ -12,7 +12,8 @@ import {
 import { wordsPerMinute, startOfRange } from '../apps/api/src/modules/analytics/analytics.utils';
 import { createDictationService } from '../apps/api/src/modules/dictations/dictation.service';
 import { cleanTranscript } from '../apps/api/src/modules/speech/speech.service';
-import { createAuthService } from '../apps/api/src/modules/auth/auth.service';
+import { createAuthService, localEmailSignIn } from '../apps/api/src/modules/auth/auth.service';
+import apiApp from '../apps/api/src/index';
 import { createHmac } from 'node:crypto';
 
 const worker = new Miniflare(
@@ -136,7 +137,7 @@ test('sessions last 90 days, renew with activity, and still honor expiry and sig
   const auth = createAuthService({
     DB: db,
     API_URL: 'http://localhost:8787',
-    AUTH_URL: 'https://voxtype-dev-tunnel.prajwal.sh',
+    AUTH_URL: 'http://localhost:8787',
     CLIENT_ORIGINS: 'tauri://localhost',
     BETTER_AUTH_SECRET: secret,
     GOOGLE_CLIENT_ID: 'test-client',
@@ -181,6 +182,97 @@ test('sessions last 90 days, renew with activity, and still honor expiry and sig
     null,
   );
 });
+test('local email sign-in creates reusable accounts and real revocable sessions; production rejects it', async () => {
+  const env: Env = {
+    DB: db,
+    API_URL: 'http://localhost:8787',
+    AUTH_URL: 'http://localhost:8787',
+    CLIENT_ORIGINS: 'tauri://localhost',
+    BETTER_AUTH_SECRET: 'local-email-test-secret-with-at-least-32-characters',
+    GOOGLE_CLIENT_ID: '',
+    GOOGLE_CLIENT_SECRET: '',
+    ALLOWED_EMAIL: 'prajwalreddy.dev@gmail.com',
+    DEEPGRAM_API_KEY: 'unused',
+    OPENCODE_API_KEY: 'unused',
+  };
+  const execution = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const endpoint = 'http://localhost:8787/api/local-auth/sign-in';
+  const response = await apiApp.request(
+    endpoint,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: '  Local@Example.test  ' }),
+    },
+    env,
+    execution,
+  );
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const token = response.headers.get('set-auth-token');
+  assert.ok(token);
+  const body = (await response.json()) as { user: { id: string; email: string } };
+  assert.equal(body.user.email, 'local@example.test');
+  const auth = createAuthService(env);
+  const headers = new Headers({ authorization: `Bearer ${token}` });
+  assert.equal((await auth.api.getSession({ headers }))?.user.id, body.user.id);
+  const me = await apiApp.request('http://localhost:8787/v1/me', { headers }, env, execution);
+  assert.equal(me.status, 200); // Local accounts do not need the production email allowlist.
+  const repeated = await Promise.all(
+    [1, 2].map(() => localEmailSignIn(env, endpoint, { email: 'LOCAL@example.test' })),
+  );
+  assert.ok(repeated.every((result) => result.user.id === body.user.id));
+  assert.notEqual(repeated[0]?.token, token);
+  await auth.api.signOut({ headers });
+  assert.equal(await auth.api.getSession({ headers }), null);
+  assert.equal(
+    (await apiApp.request('http://localhost:8787/v1/me', { headers }, env, execution)).status,
+    401,
+  );
+
+  for (const email of ['', 'invalid', 'x'.repeat(255) + '@test.com']) {
+    await assert.rejects(localEmailSignIn(env, endpoint, { email }), { status: 400 });
+  }
+  const production: Env = {
+    ...env,
+    API_URL: 'https://voxtype-api-production.prajwalreddy-dev.workers.dev',
+    AUTH_URL: 'https://voxtype-api-production.prajwalreddy-dev.workers.dev',
+    GOOGLE_CLIENT_ID: 'google-client',
+    GOOGLE_CLIENT_SECRET: 'google-secret',
+  };
+  assert.ok(createAuthService(production).options.socialProviders?.google);
+  const localAccountOnProduction = await apiApp.request(
+    `${production.API_URL}/v1/me`,
+    { headers: { authorization: `Bearer ${repeated[0]!.token}` } },
+    production,
+    execution,
+  );
+  assert.equal(localAccountOnProduction.status, 403);
+  for (const [target, url] of [
+    [production, endpoint],
+    [production, `${production.API_URL}/api/local-auth/sign-in`],
+    [env, 'https://dev-tunnel.example.test/api/local-auth/sign-in'],
+  ] as const) {
+    const blocked = await apiApp.request(
+      url,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-host': 'localhost' },
+        body: JSON.stringify({ email: 'attacker@example.test', development: true }),
+      },
+      target,
+      execution,
+    );
+    assert.equal(blocked.status, 404);
+  }
+  assert.equal(
+    await db
+      .prepare("SELECT COUNT(*) AS n FROM user WHERE email='attacker@example.test'")
+      .first('n'),
+    0,
+  );
+});
+
 test('costs use duration and provider token usage, never word count', () => {
   assert.deepEqual(speechCost(60000), { min: 0.0048, max: 0.0071 });
   assert.deepEqual(speechCost(-1), { min: 0, max: 0 });

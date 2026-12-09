@@ -4,7 +4,7 @@ import * as WebBrowser from 'expo-web-browser';
 import VoxTypeNative from '../../modules/voxtype-native/src/VoxTypeNativeModule';
 import { createAuthCompletion } from './auth-completion';
 import { resolveApiUrl } from './environment';
-import { mobileAuthVariant } from './auth-variant';
+import { mobileAuthVariant, usesLocalEmailSignIn } from './auth-variant';
 import { parseAnalyticsResponse } from './analytics-response';
 
 export const API_URL = resolveApiUrl(process.env.EXPO_PUBLIC_API_URL, __DEV__);
@@ -28,12 +28,32 @@ export async function currentUser(): Promise<User | null> {
   return body.data;
 }
 
-export async function signIn(): Promise<User> {
+export async function signIn(email?: string): Promise<User> {
+  const snapshot = await VoxTypeNative.getSnapshot();
+  const packageName = snapshot.appHealth?.packageName;
+  if (usesLocalEmailSignIn(API_URL, packageName)) {
+    authCompletion.reset();
+    const state = Crypto.randomUUID();
+    await VoxTypeNative.setAuthState(state);
+    const response = await fetch(`${API_URL}/api/local-auth/sign-in`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email?.trim() ?? '' }),
+    });
+    const bearer = response.headers.get('set-auth-token');
+    if (!response.ok || !bearer)
+      throw new Error('Local sign-in failed. Enter a valid email and check the local API.');
+    const body = (await response.json()) as { user: User };
+    if (state !== (await VoxTypeNative.getAuthState()))
+      throw new Error('Sign-in attempt changed. Try again.');
+    await VoxTypeNative.setSession(bearer, body.user.id, API_URL);
+    await VoxTypeNative.setAuthState('');
+    return body.user;
+  }
   const state = Crypto.randomUUID();
   authCompletion.reset();
   await VoxTypeNative.setAuthState(state);
-  const snapshot = await VoxTypeNative.getSnapshot();
-  const { variant, callbackUrl } = mobileAuthVariant(snapshot.appHealth?.packageName);
+  const { variant, callbackUrl } = mobileAuthVariant(packageName);
   const result = await WebBrowser.openAuthSessionAsync(
     `${API_URL}/api/mobile-auth/start?${new URLSearchParams({ state, variant }).toString()}`,
     callbackUrl,

@@ -1,12 +1,13 @@
 import type { Context } from 'hono';
 import type { ApiEnv } from '../../shared/http/api.types';
-import { validationError } from '../../shared/http/http.utils';
+import { readJson, validationError } from '../../shared/http/http.utils';
 import {
   createAuthService,
   finishDesktopSignIn,
   finishMobileSignIn,
   startDesktopSignIn,
   startMobileSignIn,
+  localEmailSignIn,
 } from './auth.service';
 import {
   desktopAuthCallbackQuerySchema,
@@ -14,6 +15,16 @@ import {
   mobileAuthCallbackQuerySchema,
   mobileAuthQuerySchema,
 } from './auth.validation';
+
+export async function signInLocal(context: Context<ApiEnv>) {
+  const body = await readJson(context);
+  const { token, user } = await localEmailSignIn(
+    context.env,
+    context.req.url,
+    body.ok ? body.body : null,
+  );
+  return context.json({ user }, 200, { 'set-auth-token': token, 'cache-control': 'no-store' });
+}
 
 export function handleAuthRequest(context: Context<ApiEnv>) {
   return createAuthService(context.env, context.executionCtx).handler(context.req.raw);

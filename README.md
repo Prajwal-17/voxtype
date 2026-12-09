@@ -56,16 +56,14 @@ Run all commands from the repository root.
 
    ```dotenv
    BETTER_AUTH_SECRET=<random-secret-at-least-32-characters>
-   GOOGLE_CLIENT_ID=<google-client-id>
-   GOOGLE_CLIENT_SECRET=<google-client-secret>
    DEEPGRAM_API_KEY=<deepgram-api-key>
    OPENCODE_API_KEY=<opencode-api-key>
    ```
 
-3. In the local `vars` section of `apps/api/wrangler.jsonc`, set `ALLOWED_EMAIL`
-   to your Google account and `AUTH_URL` to `http://localhost:8787` for desktop
-   sign-in, or a reachable HTTPS tunnel for phone testing. Register
-   `<AUTH_URL>/api/auth/callback/google` in your Google OAuth client's redirect URIs.
+3. Keep local `API_URL` and `AUTH_URL` set to `http://localhost:8787` in
+   `apps/api/wrangler.jsonc`. VoxType Dev signs in directly with any valid email
+   address. Local sign-in needs no Google credentials or OAuth callback. Production
+   requires Google OAuth credentials, a registered callback, and `ALLOWED_EMAIL`.
 
 4. Apply local migrations and start the API and VoxType Dev desktop app:
 

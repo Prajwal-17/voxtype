@@ -5,3 +5,14 @@ export function mobileAuthVariant(packageName: string | undefined) {
     callbackUrl: development ? 'voxtype-dev://auth/callback' : 'voxtype://auth/callback',
   } as const;
 }
+
+export function usesLocalEmailSignIn(apiUrl: string, packageName: string | undefined): boolean {
+  try {
+    return (
+      mobileAuthVariant(packageName).variant === 'development' &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(new URL(apiUrl).hostname)
+    );
+  } catch {
+    return false;
+  }
+}

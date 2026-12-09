@@ -74,7 +74,7 @@ export function App() {
         pending={signIn.isPending}
         error={signIn.error || auth.error ? errorMessage(signIn.error ?? auth.error) : undefined}
         onRetry={auth.isError ? () => void auth.refetch() : undefined}
-        onSignIn={() => signIn.mutate()}
+        onSignIn={(email) => signIn.mutate(email)}
       />
     );
   return (

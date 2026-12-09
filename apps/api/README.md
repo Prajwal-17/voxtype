@@ -7,7 +7,8 @@ sign-in, transcript sync, analytics, and speech credentials. Provider keys stay 
 
 Install dependencies using the [workspace setup](../../README.md#quick-start).
 Copy [`.dev.vars.example`](.dev.vars.example) to `apps/api/.dev.vars` and fill in
-the Google, Better Auth, Deepgram, and OpenCode secrets. Transcript cleanup uses
+the Better Auth, Deepgram, and OpenCode secrets. Google credentials are required
+only for production. Transcript cleanup uses
 OpenCode Go's DeepSeek V4.1 Flash 1017 (`deepseek-v4.1-flash`) with reasoning
 disabled via `reasoning_effort: "none"`.
 
@@ -17,9 +18,11 @@ Cleanup calls OpenCode at
 on a Go plan. Requests send a stable `x-opencode-session` header, which Go
 requires.
 
-In `apps/api/wrangler.jsonc`, set `ALLOWED_EMAIL` and `AUTH_URL`. Register
-`<AUTH_URL>/api/auth/callback/google` in your Google OAuth client. The auth URL must
-be reachable by the sign-in browser; the current default uses a development tunnel.
+Keep local `API_URL` and `AUTH_URL` set to `http://localhost:8787` in
+`apps/api/wrangler.jsonc`. Local development accepts any valid email address at
+`POST /api/local-auth/sign-in` and issues a normal signed session. Both the
+configured API URL and request URL must use a loopback host; this endpoint returns
+404 in production and through public development tunnels.
 
 ## Development
 
@@ -31,11 +34,13 @@ pnpm exec turbo run dev --filter=@voxtype/api
 ```
 
 Starts the API at `http://localhost:8787` with local D1 data. Reapply migrations
-after schema changes. Google sign-in and speech services require internet access.
+after schema changes. Enter an email in VoxType Dev to sign in. Speech services
+require internet access.
 
 Account sessions last 90 days. Authenticated API activity renews an unexpired session
 at most once per day, so regular use keeps the existing desktop/mobile bearer valid.
-Expired or revoked sessions require Google sign-in again.
+Expired or revoked sessions require signing in again: email entry locally, Google
+OAuth in production.
 
 ## Production
 

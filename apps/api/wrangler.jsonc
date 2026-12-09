@@ -15,17 +15,11 @@
   "vars": {
     "ALLOWED_EMAIL": "prajwalreddy.dev@gmail.com",
     "API_URL": "http://localhost:8787",
-    "AUTH_URL": "https://voxtype-dev-tunnel.prajwal.sh",
+    "AUTH_URL": "http://localhost:8787",
     "CLIENT_ORIGINS": "http://localhost:1420,http://localhost:5173,tauri://localhost",
   },
   "secrets": {
-    "required": [
-      "BETTER_AUTH_SECRET",
-      "GOOGLE_CLIENT_ID",
-      "GOOGLE_CLIENT_SECRET",
-      "DEEPGRAM_API_KEY",
-      "OPENCODE_API_KEY",
-    ],
+    "required": ["BETTER_AUTH_SECRET", "DEEPGRAM_API_KEY", "OPENCODE_API_KEY"],
   },
   "d1_databases": [
     {
