@@ -36,30 +36,47 @@ object TranscriptUploads {
     syncing = true; error = ""; VoxTypeNativeModule.changed()
     try {
       VoxTypeStore(context).use { store ->
-        // Restore is independent of upload failures (e.g. an older server missing its PUT schema).
-        var cursor: String? = null
-        val cursors = mutableSetOf<String>()
+        // A missing cursor requires one complete reconciliation for existing installs.
+        // Thereafter only changes after the durable sequence are downloaded.
+        val saved = store.historySyncCursor(user, url)
+        val initial = saved == null
+        var cursor = saved ?: 0L
         val cloudIds = mutableSetOf<String>()
-        do {
+        while (true) {
           currentCoroutineContext().ensureActive()
           if (!sameAccount()) return@withLock
-          val endpoint = "$url/v1/dictations".toHttpUrl().newBuilder().addQueryParameter("limit", "100")
-          cursor?.let { endpoint.addQueryParameter("cursor", it) }
+          val endpoint = "$url/v1/dictations/changes".toHttpUrl().newBuilder()
+            .addQueryParameter("after", cursor.toString())
+            .addQueryParameter("limit", "16")
           val request = Request.Builder().url(endpoint.build()).header("Authorization", "Bearer $bearer").build()
           val page = HttpClients.uploads.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw java.io.IOException("Cloud history HTTP ${response.code}")
             JSONObject(response.body?.string() ?: throw java.io.IOException("Empty history response"))
           }
           if (!sameAccount()) return@withLock
-          val rows = page.getJSONArray("data")
-          for (i in 0 until rows.length()) cloudIds += rows.getJSONObject(i).getString("id")
-          store.restore(user, url, rows)
-          VoxTypeNativeModule.changed()
-          cursor = page.optString("nextCursor").takeIf { it.isNotBlank() && it != "null" }
-          if (cursor != null && !cursors.add(cursor!!)) throw java.io.IOException("Repeated history cursor")
-        } while (cursor != null)
+          val changes = page.getJSONArray("changes")
+          var next = cursor
+          for (i in 0 until changes.length()) {
+            val change = changes.getJSONObject(i)
+            val sequence = change.getLong("sequence")
+            val id = change.getString("id")
+            if (sequence <= next || !change.has("data")) throw java.io.IOException("Invalid history cursor")
+            if (initial) {
+              if (change.isNull("data")) cloudIds.remove(id) else cloudIds.add(id)
+            }
+            next = sequence
+          }
+          val more = page.getBoolean("hasMore")
+          if (page.getLong("cursor") != next || (more && next == cursor))
+            throw java.io.IOException("Invalid history cursor")
+          val completedBaseline = initial && !more
+          val checkpoint = if (completedBaseline || (!initial && next != cursor)) next else null
+          if (changes.length() > 0 || completedBaseline || checkpoint != null)
+            store.applyHistoryChanges(user, url, changes, if (completedBaseline) cloudIds else null, checkpoint)
+          cursor = next
+          if (!more) break
+        }
         if (sameAccount()) {
-          store.reconcile(user, url, cloudIds)
           sendPending(store, user, url, bearer)
           if (sameAccount()) { lastAccount = account; lastSyncAt = android.os.SystemClock.elapsedRealtime() }
         }

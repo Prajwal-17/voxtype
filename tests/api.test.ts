@@ -29,6 +29,19 @@ const analytics = createAnalyticsService(db);
 before(async () => {
   const directory = new URL('../apps/api/migrations/', import.meta.url);
   for (const name of (await readdir(directory)).filter((name) => name.endsWith('.sql')).sort()) {
+    if (name.startsWith('0005_')) {
+      // Simulate a production database containing history before the feed exists.
+      await db
+        .prepare(
+          "INSERT INTO user (id,name,email,email_verified,created_at,updated_at) VALUES ('before-migration','Before','before@example.test',0,0,0)",
+        )
+        .run();
+      await db
+        .prepare(
+          "INSERT INTO dictation (id,user_id,text,created_at,updated_at,duration_ms,word_count,source) VALUES ('old-record','before-migration','old record',1,1,1000,2,'desktop')",
+        )
+        .run();
+    }
     const sql = await readFile(new URL(name, directory), 'utf8');
     for (const statement of sql
       .split('--> statement-breakpoint')
@@ -45,6 +58,79 @@ before(async () => {
       .run();
 });
 after(() => worker.dispose());
+test('incremental history backfills, pages changes, handles deletions, and isolates users', async () => {
+  const backfilled = await transcripts.changes('before-migration', 0, 100);
+  assert.equal(backfilled.changes.length, 1);
+  assert.equal(backfilled.changes[0]?.data?.text, 'old record');
+  assert.equal(
+    (await transcripts.changes('before-migration', backfilled.cursor, 100)).changes.length,
+    0,
+  );
+  for (const user of ['sync-owner', 'sync-other']) {
+    await db
+      .prepare(
+        'INSERT INTO user (id,name,email,email_verified,created_at,updated_at) VALUES (?,?,?,0,0,0)',
+      )
+      .bind(user, user, `${user}@example.test`)
+      .run();
+  }
+  const input = { text: 'original', createdAt: 5, durationMs: 1000, source: 'mobile' as const };
+  await transcripts.upsert('sync-owner', 'sync-one', input);
+  await transcripts.upsert('sync-owner', 'sync-two', input);
+  await transcripts.upsert('sync-other', 'sync-private', input);
+  const first = await transcripts.changes('sync-owner', 0, 1);
+  assert.equal(first.hasMore, true);
+  assert.equal(first.changes[0]?.id, 'sync-one');
+  const second = await transcripts.changes('sync-owner', first.cursor, 1);
+  assert.equal(second.hasMore, false);
+  assert.equal(second.changes[0]?.id, 'sync-two');
+  await transcripts.upsert('sync-owner', 'sync-one', { ...input, text: 'edited' });
+  await transcripts.remove('sync-owner', 'sync-two');
+  const updates = await transcripts.changes('sync-owner', second.cursor, 100);
+  assert.deepEqual(
+    updates.changes.map((change) => [change.id, change.data?.text ?? null]),
+    [
+      ['sync-one', 'edited'],
+      ['sync-two', null],
+    ],
+  );
+  const caughtUp = await transcripts.changes('sync-owner', updates.cursor, 100);
+  assert.deepEqual(caughtUp, { changes: [], cursor: updates.cursor, hasMore: false });
+  const plan = await db
+    .prepare(
+      `EXPLAIN QUERY PLAN SELECT c.sequence, d.text FROM dictation_change c
+       LEFT JOIN dictation d ON d.id = c.dictation_id AND d.user_id = c.user_id
+       WHERE c.user_id = ? AND c.sequence > ? ORDER BY c.sequence LIMIT ?`,
+    )
+    .bind('sync-owner', updates.cursor, 101)
+    .all<{ detail: string }>();
+  assert.ok(
+    plan.results.some((row: { detail: string }) =>
+      row.detail.includes('dictation_change_user_sequence_idx'),
+    ),
+  );
+  // Retried, unchanged PUTs must not create unnecessary feed entries.
+  await transcripts.upsert('sync-owner', 'sync-one', { ...input, text: 'edited' });
+  assert.equal((await transcripts.changes('sync-owner', updates.cursor, 100)).changes.length, 0);
+  await transcripts.remove('sync-owner', 'sync-one');
+  await transcripts.upsert('sync-owner', 'sync-one', { ...input, text: 'recreated' });
+  const replay = await transcripts.changes('sync-owner', updates.cursor, 100);
+  assert.ok(replay.changes.every((change) => change.data?.text === 'recreated'));
+  const { dictationChangesSchema } =
+    await import('../apps/api/src/modules/dictations/dictation.validation');
+  assert.equal(dictationChangesSchema.safeParse({ after: '-1' }).success, false);
+  assert.equal(dictationChangesSchema.safeParse({ after: '9007199254740992' }).success, false);
+  assert.equal(dictationChangesSchema.safeParse({}).data?.after, 0);
+
+  // A change during a multi-page sync must still appear after the previous cursor.
+  await transcripts.upsert('sync-owner', 'sync-three', input);
+  const partial = await transcripts.changes('sync-owner', updates.cursor, 1);
+  await transcripts.remove('sync-owner', 'sync-three');
+  const remaining = await transcripts.changes('sync-owner', partial.cursor, 100);
+  assert.ok(remaining.changes.some((change) => change.id === 'sync-three' && change.data === null));
+  await db.prepare("DELETE FROM user WHERE id = 'sync-owner'").run();
+  assert.equal((await transcripts.changes('sync-owner', 0, 100)).changes.length, 0);
+});
 test('sessions last 90 days, renew with activity, and still honor expiry and sign-out', async () => {
   const secret = 'voxtype-session-test-secret-with-at-least-32-characters';
   const auth = createAuthService({

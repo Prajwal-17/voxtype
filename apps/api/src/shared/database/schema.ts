@@ -105,6 +105,20 @@ export const dictation = sqliteTable(
   (table) => [index('dictation_user_created_idx').on(table.userId, table.createdAt)],
 );
 
+// An append-only, server-assigned sequence lets clients resume without relying on
+// device clocks. SQL triggers keep the feed in the same transaction as each change.
+export const dictationChange = sqliteTable(
+  'dictation_change',
+  {
+    sequence: integer('sequence').primaryKey({ autoIncrement: true }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    dictationId: text('dictation_id').notNull(),
+  },
+  (table) => [index('dictation_change_user_sequence_idx').on(table.userId, table.sequence)],
+);
+
 export const accountDictionary = sqliteTable('account_dictionary', {
   userId: text('user_id')
     .primaryKey()

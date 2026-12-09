@@ -43,3 +43,13 @@ Configure the `production` environment in `wrangler.jsonc` with your D1 database
 API/auth URLs, allowed email, and client origins. Add production Worker secrets
 matching `.dev.vars.example` and register the production OAuth callback. Apply
 production migrations before deploying; both operations target `--env production`.
+
+Apply migration `0005` and deploy the API before distributing clients that use
+incremental history sync. Existing clients continue to use the history endpoint;
+updated clients require the changes endpoint. Each device reconciles its history
+once, then stores an account- and server-specific cursor and downloads only later
+changes. Database triggers append change records atomically with transcript writes
+and deletions; keep these triggers when modifying or rebuilding the dictation table.
+Change records contain IDs and sequence numbers, not transcript text, and are
+removed with the account. They are retained so devices can sync after being offline
+for any length of time.

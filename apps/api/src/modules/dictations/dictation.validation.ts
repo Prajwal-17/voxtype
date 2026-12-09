@@ -19,3 +19,8 @@ export const listDictationsSchema = z.object({
   cursor: z.string().max(512).optional(),
   q: z.string().trim().max(100).optional(),
 });
+
+export const dictationChangesSchema = z.object({
+  after: z.string().regex(/^\d+$/u).transform(Number).pipe(z.number().int().safe()).default(0),
+  limit: z.coerce.number().int().min(1).max(100).default(100),
+});

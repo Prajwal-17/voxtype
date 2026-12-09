@@ -139,27 +139,36 @@ fn write_history_unlocked(app: &AppHandle, items: Vec<HistoryItem>) -> Result<()
     let _ = app.emit("history-changed", ());
     Ok(())
 }
-/// Restore missing cloud records without overwriting pending local recordings or audio paths.
-pub fn restore_history(app: &AppHandle, incoming: Vec<HistoryItem>) -> Result<bool, String> {
-    let state = app.state::<AppState>();
-    let _lock = state
-        .local_data
-        .lock()
-        .map_err(|_| "Local data unavailable.")?;
-    let mut rows = history(app)?;
-    let previous = rows.len();
-    merge_cloud_rows(&mut rows, incoming);
-    let changed = rows.len() != previous;
-    if changed {
-        write_history_unlocked(app, rows)?;
-    }
-    Ok(changed)
+fn history_sync_key(user_id: &str, api_url: &str) -> String {
+    format!("historySync:{}", serde_json::json!([api_url, user_id]))
 }
-pub fn reconcile_history(
+
+pub fn history_sync_cursor(
     app: &AppHandle,
     user_id: &str,
     api_url: &str,
-    cloud_ids: &std::collections::HashSet<String>,
+) -> Result<Option<u64>, String> {
+    let store = app
+        .store(environment::store_file())
+        .map_err(|e| e.to_string())?;
+    match store.get(history_sync_key(user_id, api_url)) {
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| "Cloud sync cursor could not be read.".into()),
+        None => Ok(None),
+    }
+}
+
+/// Apply a page before advancing its cursor. Pending uploads and device-only audio
+/// always win; the first complete feed also reconciles records deleted before migration.
+pub fn apply_history_changes(
+    app: &AppHandle,
+    user_id: &str,
+    api_url: &str,
+    changes: Vec<(String, Option<HistoryItem>)>,
+    baseline_ids: Option<&std::collections::HashSet<String>>,
+    cursor: Option<u64>,
 ) -> Result<bool, String> {
     let state = app.state::<AppState>();
     let _lock = state
@@ -171,33 +180,79 @@ pub fn reconcile_history(
         .map(|row| row.id)
         .collect();
     let mut rows = history(app)?;
-    let before = rows.len();
-    rows.retain(|row| {
-        row.user_id.as_deref() != Some(user_id)
-            || row.upload_api_url.as_deref() != Some(api_url)
-            || pending.contains(&row.id)
-            || cloud_ids.contains(&row.id)
-    });
-    let changed = before != rows.len();
-    if changed {
-        write_history_unlocked(app, rows)?;
+    let changed =
+        merge_history_changes(&mut rows, user_id, api_url, &pending, changes, baseline_ids);
+    if changed || cursor.is_some() {
+        let store = app
+            .store(environment::store_file())
+            .map_err(|e| e.to_string())?;
+        if changed {
+            store.set(
+                "history",
+                serde_json::to_value(&rows).map_err(|e| e.to_string())?,
+            );
+        }
+        if let Some(cursor) = cursor {
+            store.set(
+                history_sync_key(user_id, api_url),
+                serde_json::json!(cursor),
+            );
+        }
+        store.save().map_err(|e| e.to_string())?;
+        if changed {
+            let _ = app.emit("history-changed", ());
+        }
     }
     Ok(changed)
 }
 
-fn merge_cloud_rows(rows: &mut Vec<HistoryItem>, incoming: Vec<HistoryItem>) {
-    let mut ids: std::collections::HashSet<String> =
-        rows.iter().map(|row| row.id.clone()).collect();
-    rows.extend(
-        incoming
-            .into_iter()
-            .filter(|row| ids.insert(row.id.clone())),
-    );
+fn merge_history_changes(
+    rows: &mut Vec<HistoryItem>,
+    user_id: &str,
+    api_url: &str,
+    pending: &std::collections::HashSet<String>,
+    changes: Vec<(String, Option<HistoryItem>)>,
+    baseline_ids: Option<&std::collections::HashSet<String>>,
+) -> bool {
+    let old = rows.clone();
+    for (id, incoming) in changes {
+        if pending.contains(&id) {
+            continue;
+        }
+        let index = rows.iter().position(|row| {
+            row.id == id
+                && row.user_id.as_deref() == Some(user_id)
+                && row.upload_api_url.as_deref() == Some(api_url)
+        });
+        match (index, incoming) {
+            (Some(index), Some(cloud)) => {
+                let local = &mut rows[index];
+                local.text = cloud.text;
+                local.created_at = cloud.created_at;
+                local.duration_ms = cloud.duration_ms;
+                local.words = cloud.words;
+            }
+            (Some(index), None) => {
+                rows.remove(index);
+            }
+            (None, Some(cloud)) if !rows.iter().any(|row| row.id == id) => rows.push(cloud),
+            _ => {}
+        }
+    }
+    if let Some(ids) = baseline_ids {
+        rows.retain(|row| {
+            row.user_id.as_deref() != Some(user_id)
+                || row.upload_api_url.as_deref() != Some(api_url)
+                || pending.contains(&row.id)
+                || ids.contains(&row.id)
+        });
+    }
     rows.sort_by(|a, b| {
         b.created_at
             .cmp(&a.created_at)
             .then_with(|| b.id.cmp(&a.id))
     });
+    *rows != old
 }
 
 pub fn append_history(app: &AppHandle, mut item: HistoryItem) -> Result<(), String> {
@@ -456,20 +511,53 @@ mod paging_tests {
             .collect()
     }
     #[test]
-    fn cloud_restore_is_idempotent_and_preserves_local_text_and_audio() {
+    fn changes_update_and_delete_only_synced_account_rows() {
         let mut local = items();
+        for row in &mut local {
+            row.upload_api_url = Some("api".into());
+        }
         local[0].text = "Pending local text".into();
-        local[0].audio_file = Some("private.wav".into());
-        let mut incoming = items();
-        incoming[1].id = "new-cloud-record".into();
-        incoming[1].created_at = 2000;
-        merge_cloud_rows(&mut local, incoming.clone());
-        merge_cloud_rows(&mut local, incoming);
-        assert_eq!(local.len(), 27);
-        assert_eq!(local[0].id, "new-cloud-record");
-        let preserved = local.iter().find(|row| row.id == "item-00").unwrap();
-        assert_eq!(preserved.text, "Pending local text");
-        assert_eq!(preserved.audio_file.as_deref(), Some("private.wav"));
+        local[1].audio_file = Some("private.wav".into());
+        let mut pending = std::collections::HashSet::new();
+        pending.insert("item-00".into());
+        let mut cloud = local[1].clone();
+        cloud.text = "Edited on phone".into();
+        let changes = vec![
+            ("item-00".into(), None),
+            ("item-01".into(), Some(cloud)),
+            ("item-02".into(), None),
+            ("item-25".into(), None),
+        ];
+        assert!(merge_history_changes(
+            &mut local,
+            "owner",
+            "api",
+            &pending,
+            changes.clone(),
+            None
+        ));
+        assert!(!merge_history_changes(
+            &mut local, "owner", "api", &pending, changes, None
+        ));
+        assert_eq!(
+            local.iter().find(|r| r.id == "item-00").unwrap().text,
+            "Pending local text"
+        );
+        let edited = local.iter().find(|r| r.id == "item-01").unwrap();
+        assert_eq!(edited.text, "Edited on phone");
+        assert_eq!(edited.audio_file.as_deref(), Some("private.wav"));
+        assert!(!local.iter().any(|r| r.id == "item-02"));
+        assert!(local.iter().any(|r| r.id == "item-25"));
+        let baseline = std::collections::HashSet::from(["item-01".into()]);
+        merge_history_changes(
+            &mut local,
+            "owner",
+            "api",
+            &pending,
+            vec![],
+            Some(&baseline),
+        );
+        assert_eq!(local.len(), 3); // pending, remote record, and other account
     }
     #[test]
     fn pages_are_bounded_and_account_scoped() {

@@ -19,6 +19,32 @@ export function createDictationService(database: D1Database) {
   const repository = createDictationRepository(database);
 
   return {
+    async changes(userId: string, after: number, limit: number) {
+      const rows = await repository.findChanges(userId, after, limit + 1);
+      const hasMore = rows.length > limit;
+      const page = rows.slice(0, limit);
+      return {
+        changes: page.map((row) => ({
+          sequence: row.sequence,
+          id: row.dictationId,
+          // Join against the latest state, so repeated changes and delete/recreate
+          // races always converge to the current record.
+          data:
+            row.text === null
+              ? null
+              : {
+                  id: row.dictationId,
+                  text: row.text,
+                  createdAt: row.createdAt!,
+                  updatedAt: row.updatedAt!,
+                  durationMs: row.durationMs!,
+                  words: row.words!,
+                },
+        })),
+        cursor: page.at(-1)?.sequence ?? after,
+        hasMore,
+      };
+    },
     async list(userId: string, input: ListDictationsInput): Promise<DictationPage> {
       const cursor = input.cursor ? decodeCursor(input.cursor) : null;
       if (input.cursor && !cursor) {

@@ -14,6 +14,28 @@ export function createDictationRepository(database: D1Database) {
   const db = createDb(database);
 
   return {
+    async findChanges(userId: string, after: number, limit: number) {
+      const result = await database
+        .prepare(
+          `SELECT c.sequence, c.dictation_id AS dictationId, d.text,
+                  d.created_at AS createdAt, d.updated_at AS updatedAt,
+                  d.duration_ms AS durationMs, d.word_count AS words
+           FROM dictation_change c
+           LEFT JOIN dictation d ON d.id = c.dictation_id AND d.user_id = c.user_id
+           WHERE c.user_id = ? AND c.sequence > ? ORDER BY c.sequence LIMIT ?`,
+        )
+        .bind(userId, after, limit)
+        .all<{
+          sequence: number;
+          dictationId: string;
+          text: string | null;
+          createdAt: number | null;
+          updatedAt: number | null;
+          durationMs: number | null;
+          words: number | null;
+        }>();
+      return result.results;
+    },
     async findPage(options: FindPageOptions) {
       const conditions: SQL[] = [eq(dictation.userId, options.userId)];
 

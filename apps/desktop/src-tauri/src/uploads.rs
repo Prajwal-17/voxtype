@@ -82,20 +82,21 @@ async fn flush(app: &AppHandle) -> Result<(), String> {
     {
         return Ok(());
     }
-    let mut cursor: Option<String> = None;
-    let mut seen = std::collections::HashSet::new();
+    let saved = storage::history_sync_cursor(app, &user.id, &api_url)?;
+    let initial = saved.is_none();
+    let mut cursor = saved.unwrap_or(0);
     let mut cloud_ids = std::collections::HashSet::new();
-    let mut complete_listing = false;
     loop {
         if !owns_session(app, &user.id) {
-            break;
+            return Ok(());
         }
-        let mut endpoint =
-            url::Url::parse(&format!("{api_url}/v1/dictations")).map_err(|_| "Invalid API URL.")?;
-        endpoint.query_pairs_mut().append_pair("limit", "100");
-        if let Some(value) = &cursor {
-            endpoint.query_pairs_mut().append_pair("cursor", value);
-        }
+        let mut endpoint = url::Url::parse(&format!("{api_url}/v1/dictations/changes"))
+            .map_err(|_| "Invalid API URL.")?;
+        endpoint
+            .query_pairs_mut()
+            .append_pair("after", &cursor.to_string())
+            // A transcript can contain up to 100,000 characters, including JSON escapes.
+            .append_pair("limit", "16");
         let request = client.get(endpoint).bearer_auth(&bearer);
         let response = request
             .send()
@@ -107,13 +108,26 @@ async fn flush(app: &AppHandle) -> Result<(), String> {
         let body = crate::speech::read_json(response, 12_000_000).await?;
         let page: CloudPage = serde_json::from_value(body).map_err(|_| "Invalid cloud history.")?;
         if !owns_session(app, &user.id) {
-            break;
+            return Ok(());
         }
-        cloud_ids.extend(page.data.iter().map(|row| row.id.clone()));
-        let rows = page
-            .data
-            .into_iter()
-            .map(|row| HistoryItem {
+        let mut next = cursor;
+        let mut updates = Vec::with_capacity(page.changes.len());
+        for change in page.changes {
+            if change.id.is_empty()
+                || change.sequence <= next
+                || change.data.as_ref().is_some_and(|row| row.id != change.id)
+            {
+                return Err("Invalid cloud history cursor.".into());
+            }
+            next = change.sequence;
+            if initial {
+                if change.data.is_some() {
+                    cloud_ids.insert(change.id.clone());
+                } else {
+                    cloud_ids.remove(&change.id);
+                }
+            }
+            let row = change.data.map(|row| HistoryItem {
                 id: row.id,
                 text: row.text,
                 original_text: None,
@@ -124,26 +138,41 @@ async fn flush(app: &AppHandle) -> Result<(), String> {
                 user_id: Some(user.id.clone()),
                 audio_file: None,
                 upload_api_url: Some(api_url.clone()),
-            })
-            .collect();
-        changes.changed |= storage::restore_history(app, rows)?;
-        cursor = page.next_cursor;
-        match &cursor {
-            None => {
-                complete_listing = true;
-                break;
-            }
-            Some(value) if seen.insert(value.clone()) => {}
-            _ => return Err("Repeated history cursor.".into()),
+            });
+            updates.push((change.id, row));
+        }
+        if page.cursor != next || (page.has_more && next == cursor) {
+            return Err("Invalid cloud history cursor.".into());
+        }
+        let completed_baseline = initial && !page.has_more;
+        let checkpoint = if completed_baseline || (!initial && next != cursor) {
+            Some(next)
+        } else {
+            None
+        };
+        if !updates.is_empty() || completed_baseline || checkpoint.is_some() {
+            changes.changed |= storage::apply_history_changes(
+                app,
+                &user.id,
+                &api_url,
+                updates,
+                if completed_baseline {
+                    Some(&cloud_ids)
+                } else {
+                    None
+                },
+                checkpoint,
+            )?;
+        }
+        cursor = next;
+        if !page.has_more {
+            break;
         }
     }
-    if complete_listing && owns_session(app, &user.id) {
-        changes.changed |= storage::reconcile_history(app, &user.id, &api_url, &cloud_ids)?;
-        *LAST_RESTORE
-            .lock()
-            .map_err(|_| "Cloud history unavailable.")? =
-            Some((user.id.clone(), api_url, Instant::now()));
-    }
+    *LAST_RESTORE
+        .lock()
+        .map_err(|_| "Cloud history unavailable.")? =
+        Some((user.id.clone(), api_url, Instant::now()));
     Ok(())
 }
 
@@ -163,8 +192,22 @@ fn owns_session(app: &AppHandle, user_id: &str) -> bool {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CloudPage {
-    data: Vec<CloudRow>,
-    next_cursor: Option<String>,
+    changes: Vec<CloudChange>,
+    cursor: u64,
+    has_more: bool,
+}
+#[derive(Deserialize)]
+struct CloudChange {
+    sequence: u64,
+    id: String,
+    #[serde(deserialize_with = "required_data")]
+    data: Option<CloudRow>,
+}
+fn required_data<'de, D>(deserializer: D) -> Result<Option<CloudRow>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<CloudRow>::deserialize(deserializer)
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -197,6 +240,13 @@ pub fn send_pending(app: AppHandle) {
 #[cfg(test)]
 mod privacy_tests {
     use super::*;
+    #[test]
+    fn missing_change_data_is_not_treated_as_a_deletion() {
+        let invalid = serde_json::json!({"changes": [{"sequence": 1, "id": "a"}], "cursor": 1, "hasMore": false});
+        assert!(serde_json::from_value::<CloudPage>(invalid).is_err());
+        let deletion = serde_json::json!({"changes": [{"sequence": 1, "id": "a", "data": null}], "cursor": 1, "hasMore": false});
+        assert!(serde_json::from_value::<CloudPage>(deletion).is_ok());
+    }
     #[test]
     fn upload_dto_excludes_local_original_audio_and_owner() {
         let item = HistoryItem {

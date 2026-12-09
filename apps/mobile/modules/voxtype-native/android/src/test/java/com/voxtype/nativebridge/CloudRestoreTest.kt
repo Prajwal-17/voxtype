@@ -71,6 +71,45 @@ class CloudRestoreTest {
     }
   }
 
+  @Test fun incrementalPagesUpdateAndDeleteSyncedRowsWithoutTouchingPendingOrOtherAccounts() {
+    VoxTypeStore(context, onChanged = {}).use { store ->
+      val pending = store.save("owner", "Unsent", "Unsent", 3000, null, url)
+      store.restore("owner", url, JSONArray().put(row("edited")).put(row("deleted")))
+      store.restore("other", url, JSONArray().put(row("other")))
+      fun change(id: String, value: Any) = JSONObject().put("id", id).put("data", value)
+      val changes = JSONArray()
+        .put(change("edited", row("edited").put("text", "Edited remotely")))
+        .put(change("deleted", JSONObject.NULL))
+        .put(change(pending, JSONObject.NULL))
+        .put(change("other", JSONObject.NULL))
+      store.applyHistoryChanges("owner", url, changes, null, 10)
+      assertEquals("Edited remotely", store.text("edited"))
+      assertNull(store.text("deleted"))
+      assertEquals("Unsent", store.text(pending))
+      assertNotNull(store.text("other"))
+      assertEquals(10L, store.historySyncCursor("owner", url))
+      assertNull(store.historySyncCursor("other", url))
+      assertNull(store.historySyncCursor("owner", "https://another.test"))
+      store.applyHistoryChanges("owner", url, JSONArray(), setOf("edited"), 11)
+      assertEquals("Unsent", store.text(pending))
+      assertEquals(11L, store.historySyncCursor("owner", url))
+    }
+    VoxTypeStore(context, onChanged = {}).use { assertEquals(11L, it.historySyncCursor("owner", url)) }
+  }
+
+  @Test fun invalidIncrementalPageRollsBackRecordsAndCursor() {
+    VoxTypeStore(context, onChanged = {}).use { store ->
+      store.applyHistoryChanges("owner", url, JSONArray(), emptySet(), 1)
+      val changes = JSONArray()
+        .put(JSONObject().put("id", "valid").put("data", row("valid")))
+        .put(JSONObject().put("id", "broken").put("data", JSONObject().put("id", "broken")))
+      try { store.applyHistoryChanges("owner", url, changes, null, 3); fail("Expected invalid page") }
+      catch (_: org.json.JSONException) { }
+      assertNull(store.text("valid"))
+      assertEquals(1L, store.historySyncCursor("owner", url))
+    }
+  }
+
   @Test fun invalidPageRollsBackAndDoesNotPartiallyRestore() {
     VoxTypeStore(context, onChanged = {}).use { store ->
       try {

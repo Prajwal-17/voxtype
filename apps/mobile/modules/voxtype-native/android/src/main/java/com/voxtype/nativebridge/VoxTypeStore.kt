@@ -112,6 +112,70 @@ class VoxTypeStore(
     if (changed) { onChanged(); VoxTypeNativeModule.changed("analytics") }
   }
 
+  private fun historySyncKey(userId: String, apiUrl: String) =
+    "historySync:${JSONArray().put(apiUrl).put(userId)}"
+
+  fun historySyncCursor(userId: String, apiUrl: String): Long? = readableDatabase.rawQuery(
+    "SELECT value FROM settings WHERE key = ?", arrayOf(historySyncKey(userId, apiUrl))
+  ).use { if (it.moveToFirst()) it.getString(0).toLong() else null }
+
+  /** Apply a complete page and its cursor together. Pending local text and audio stay local. */
+  fun applyHistoryChanges(userId: String, apiUrl: String, changes: JSONArray,
+    baselineIds: Set<String>?, cursor: Long?) {
+    val db = writableDatabase
+    var changed = false
+    db.beginTransaction()
+    try {
+      for (i in 0 until changes.length()) {
+        val change = changes.getJSONObject(i)
+        val id = change.getString("id")
+        require(id.isNotBlank() && id.length <= 200 && change.has("data"))
+        if (change.isNull("data")) {
+          changed = db.delete("dictations", "id = ? AND user_id = ? AND upload_api_url = ? AND uploaded = 1",
+            arrayOf(id, userId, apiUrl)) > 0 || changed
+        } else {
+          val row = change.getJSONObject("data")
+          require(row.getString("id") == id)
+          val text = row.getString("text")
+          val createdAt = row.getLong("createdAt")
+          val updatedAt = row.getLong("updatedAt")
+          val duration = row.getLong("durationMs")
+          val words = row.getInt("words")
+          val values = ContentValues().apply {
+            put("text", text); put("created_at", createdAt); put("updated_at", updatedAt)
+            put("duration_ms", duration); put("word_count", words)
+          }
+          val updated = db.update("dictations", values,
+            "id = ? AND user_id = ? AND upload_api_url = ? AND uploaded = 1 AND " +
+              "(text != ? OR created_at != ? OR duration_ms != ? OR word_count != ?)",
+            arrayOf(id, userId, apiUrl, text, createdAt.toString(), duration.toString(), words.toString()))
+          if (updated > 0) changed = true
+          val inserted = db.insertWithOnConflict("dictations", null, ContentValues(values).apply {
+            put("id", id); put("user_id", userId); put("delivery", "saved")
+            put("upload_api_url", apiUrl); put("uploaded", 1)
+          }, SQLiteDatabase.CONFLICT_IGNORE)
+          if (inserted != -1L) changed = true
+        }
+      }
+      if (baselineIds != null) {
+        val removed = mutableListOf<String>()
+        db.rawQuery("SELECT id FROM dictations WHERE user_id = ? AND upload_api_url = ? AND uploaded = 1",
+          arrayOf(userId, apiUrl)).use { rows ->
+          while (rows.moveToNext()) if (rows.getString(0) !in baselineIds) removed += rows.getString(0)
+        }
+        for (id in removed) {
+          changed = db.delete("dictations", "id = ? AND user_id = ? AND upload_api_url = ? AND uploaded = 1",
+            arrayOf(id, userId, apiUrl)) > 0 || changed
+        }
+      }
+      if (cursor != null) db.insertWithOnConflict("settings", null, ContentValues().apply {
+        put("key", historySyncKey(userId, apiUrl)); put("value", cursor.toString())
+      }, SQLiteDatabase.CONFLICT_REPLACE)
+      db.setTransactionSuccessful()
+    } finally { db.endTransaction() }
+    if (changed) { onChanged(); VoxTypeNativeModule.changed("analytics") }
+  }
+
   /** A complete successful cloud listing reconciles deletions; pending uploads are never removed. */
   fun reconcile(userId: String, apiUrl: String, cloudIds: Set<String>) {
     val db = writableDatabase

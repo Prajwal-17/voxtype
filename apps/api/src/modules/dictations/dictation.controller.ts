@@ -6,10 +6,23 @@ import {
   createDictationSchema,
   dictationIdSchema,
   dictationInputSchema,
+  dictationChangesSchema,
   listDictationsSchema,
 } from './dictation.validation';
 
 export const dictationController = new Hono<ApiEnv>();
+
+dictationController.get('/changes', async (context) => {
+  const parsed = dictationChangesSchema.safeParse(context.req.query());
+  if (!parsed.success) return context.json(validationError(parsed.error.issues), 400);
+
+  const data = await createDictationService(context.env.DB).changes(
+    context.get('session').user.id,
+    parsed.data.after,
+    parsed.data.limit,
+  );
+  return context.json(data);
+});
 
 dictationController.get('/', async (context) => {
   const parsed = listDictationsSchema.safeParse(context.req.query());
