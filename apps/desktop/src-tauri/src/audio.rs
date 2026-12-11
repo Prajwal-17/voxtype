@@ -19,6 +19,19 @@ pub struct Capture {
     restore_warning: Option<String>,
 }
 impl Capture {
+    #[cfg(test)]
+    pub(crate) fn simulated(frames: mpsc::Receiver<Result<Vec<u8>, String>>) -> Self {
+        Self {
+            frames,
+            bluetooth: false,
+            stop: None,
+            child: None,
+            task: None,
+            restore_profile: None,
+            restore_warning: None,
+        }
+    }
+
     pub fn stop(&mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());

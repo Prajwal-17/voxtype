@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 export const settingsSchema = z.object({
+  transcriptionProvider: z.enum(['deepgram', 'codex']).default('deepgram'),
   language: z.enum(['en', 'en-US', 'en-GB', 'hi', 'multi', 'es', 'fr', 'de', 'pt', 'ja']),
   autoPaste: z.boolean(),
   cleanupEnabled: z.boolean().default(false),
@@ -10,6 +11,7 @@ export const settingsSchema = z.object({
 });
 export type Settings = z.infer<typeof settingsSchema>;
 export const defaultSettings: Settings = {
+  transcriptionProvider: 'deepgram',
   language: 'en',
   autoPaste: true,
   cleanupEnabled: false,

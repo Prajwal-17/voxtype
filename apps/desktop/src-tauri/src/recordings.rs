@@ -42,25 +42,30 @@ impl WavWriter {
         self.file
             .seek(SeekFrom::Start(0))
             .map_err(|_| "Could not finish the recording file.")?;
-        let mut header = Vec::with_capacity(44);
-        header.extend_from_slice(b"RIFF");
-        header.extend_from_slice(&(self.bytes + 36).to_le_bytes());
-        header.extend_from_slice(b"WAVEfmt ");
-        header.extend_from_slice(&16u32.to_le_bytes());
-        header.extend_from_slice(&1u16.to_le_bytes()); // PCM
-        header.extend_from_slice(&1u16.to_le_bytes()); // mono
-        header.extend_from_slice(&16_000u32.to_le_bytes());
-        header.extend_from_slice(&32_000u32.to_le_bytes());
-        header.extend_from_slice(&2u16.to_le_bytes());
-        header.extend_from_slice(&16u16.to_le_bytes());
-        header.extend_from_slice(b"data");
-        header.extend_from_slice(&self.bytes.to_le_bytes());
+        let header = wav_header(self.bytes);
         self.file
             .write_all(&header)
             .and_then(|_| self.file.sync_all())
             .map_err(|_| "Could not finish the recording file.")?;
         Ok(self.bytes > 0)
     }
+}
+
+pub fn wav_header(bytes: u32) -> Vec<u8> {
+    let mut header = Vec::with_capacity(44);
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(&(bytes + 36).to_le_bytes());
+    header.extend_from_slice(b"WAVEfmt ");
+    header.extend_from_slice(&16u32.to_le_bytes());
+    header.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    header.extend_from_slice(&1u16.to_le_bytes()); // mono
+    header.extend_from_slice(&16_000u32.to_le_bytes());
+    header.extend_from_slice(&32_000u32.to_le_bytes());
+    header.extend_from_slice(&2u16.to_le_bytes());
+    header.extend_from_slice(&16u16.to_le_bytes());
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&bytes.to_le_bytes());
+    header
 }
 
 pub type SharedWriter = Arc<Mutex<Option<WavWriter>>>;

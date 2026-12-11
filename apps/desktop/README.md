@@ -14,6 +14,14 @@ Microphone access uses `pulseaudio-utils`; account storage needs `gnome-keyring`
 Automatic paste uses `xdotool` on X11 or `ydotool` with a running `ydotoold` and
 access to `/dev/uinput` on Wayland.
 
+## Transcription providers
+
+Deepgram remains the default. Desktop also offers **Codex subscription
+(experimental)** in Settings → Voice, using your local Codex CLI ChatGPT session.
+Run `codex login`, check the connection in Settings, select the provider and save.
+Codex transcribes after Stop through a private ChatGPT endpoint with account-dependent
+access. Android continues to use Deepgram. See [setup, behavior and recovery](../../docs/CODEX_TRANSCRIPTION.md).
+
 ## Microphone routing
 
 VoxType automatically uses a connected headset microphone and falls back to the

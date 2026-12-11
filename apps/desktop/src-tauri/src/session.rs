@@ -20,7 +20,7 @@ pub enum Control {
     Cancel,
 }
 
-const BLUETOOTH_UNSTABLE: &str = "The Bluetooth microphone signal became unstable. Your partial text and recording are saved; reconnect the headset and try again.";
+pub(crate) const BLUETOOTH_UNSTABLE: &str = "The Bluetooth microphone signal became unstable. Your partial text and recording are saved; reconnect the headset and try again.";
 
 pub async fn signal(app: &AppHandle, control: Control) -> Result<(), String> {
     let sender = app
@@ -80,6 +80,10 @@ pub async fn start(app: AppHandle, test: bool, external: bool) -> Result<(), Str
     let (tx, mut rx) = mpsc::channel(8);
     {
         let state = app.state::<AppState>();
+        let _retry = state
+            .regeneration_lock
+            .try_lock()
+            .map_err(|_| "Wait for the saved recording to finish transcribing.")?;
         let mut control = state.control.lock().map_err(|_| "Session unavailable.")?;
         if control.is_some() {
             return Err("A dictation is already running.".into());
@@ -600,34 +604,41 @@ async fn run_inner(
             }
         }
     }
-    let bluetooth = capture.bluetooth;
-    let mut health = audio::CaptureHealth::new();
-    let prepared = prepare_stream(
-        snapshot,
-        control,
-        capture,
-        started,
-        connect(settings),
-        audio::SpeechGate::new(settings.voice_detection),
-        bluetooth,
-        &mut health,
-        |s| publish(app, s),
-    )
-    .await?;
-    let Some(prepared) = prepared else {
-        return Ok(false);
+    let completed = match settings.transcription_provider {
+        TranscriptionProvider::Codex => {
+            crate::batch::run(settings, snapshot, control, capture, |s| publish(app, s)).await?
+        }
+        TranscriptionProvider::Deepgram => {
+            let bluetooth = capture.bluetooth;
+            let mut health = audio::CaptureHealth::new();
+            let prepared = prepare_stream(
+                snapshot,
+                control,
+                capture,
+                started,
+                connect(settings),
+                audio::SpeechGate::new(settings.voice_detection),
+                bluetooth,
+                &mut health,
+                |s| publish(app, s),
+            )
+            .await?;
+            let Some(prepared) = prepared else {
+                return Ok(false);
+            };
+            pump(
+                snapshot,
+                control,
+                capture,
+                prepared,
+                started,
+                bluetooth,
+                &mut health,
+                |s| publish(app, s),
+            )
+            .await?
+        }
     };
-    let completed = pump(
-        snapshot,
-        control,
-        capture,
-        prepared,
-        started,
-        bluetooth,
-        &mut health,
-        |s| publish(app, s),
-    )
-    .await?;
     if !completed || !settings.cleanup_enabled || snapshot.text.trim().is_empty() {
         return Ok(completed);
     }

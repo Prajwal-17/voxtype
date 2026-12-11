@@ -221,6 +221,24 @@ function Preferences({
             {session.message}
           </p>
         )}
+        <FieldRow label="Transcription provider" htmlFor="transcription-provider">
+          <Select
+            value={draft.transcriptionProvider}
+            onValueChange={(v) =>
+              set('transcriptionProvider', v as Settings['transcriptionProvider'])
+            }
+            disabled={active}
+          >
+            <SelectTrigger id="transcription-provider" aria-label="Transcription provider">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="deepgram">Deepgram</SelectItem>
+              <SelectItem value="codex">Codex subscription (experimental)</SelectItem>
+            </SelectContent>
+          </Select>
+        </FieldRow>
+        {draft.transcriptionProvider === 'codex' && <CodexConnection active={active} />}
         <FieldRow label="Language" htmlFor="language">
           <Select
             value={draft.language}
@@ -324,6 +342,40 @@ function Preferences({
         </div>
       )}
     </form>
+  );
+}
+
+function CodexConnection({ active }: { active: boolean }) {
+  const connection = useQuery({
+    queryKey: ['codex-connection'],
+    refetchOnWindowFocus: true,
+    queryFn: api.codexConnection,
+    enabled: native && !active,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const connected = connection.data?.connected === true && !connection.isError;
+  return (
+    <div className="my-3 flex items-center justify-between gap-3 text-caption">
+      <span
+        role="status"
+        aria-live="polite"
+        title={connection.data?.message}
+        className={connected ? 'text-foreground' : 'text-muted'}
+      >
+        {connection.isFetching ? 'Checking connection…' : connected ? 'Connected' : 'Not connected'}
+      </span>
+      <Button
+        type="button"
+        variant="ghost"
+        disabled={!native || active}
+        loading={connection.isFetching}
+        onClick={() => void connection.refetch()}
+      >
+        <ArrowsClockwiseIcon size={16} aria-hidden="true" />
+        Check connection
+      </Button>
+    </div>
   );
 }
 

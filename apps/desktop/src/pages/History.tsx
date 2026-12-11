@@ -419,7 +419,7 @@ export function HistoryPage({
           <AlertDialogDescription>
             {confirmation?.kind === 'delete'
               ? 'This removes the transcript from your account and synced devices. Its local audio and original text stay on this device until replaced by newer takes.'
-              : 'VoxType will transcribe the saved audio again and replace the current text. The recording stays on this device.'}
+              : 'VoxType will send the saved audio to the transcription provider selected in Settings and replace the current text. A local copy of the recording is kept.'}
           </AlertDialogDescription>
           {mutation.isError && (
             <p role="alert" className="text-ui text-danger">

@@ -1,7 +1,8 @@
 # Audio capture and recovery
 
-Both clients send 16 kHz mono signed 16-bit PCM to Deepgram. Local WAV files use
-the same format. The capture code owns route selection, buffering and recovery;
+Both clients capture 16 kHz mono signed 16-bit PCM. Deepgram receives streaming
+PCM; the experimental desktop [Codex subscription provider](CODEX_TRANSCRIPTION.md)
+uploads a WAV after Stop. Local WAV files use the same audio format. The capture code owns route selection, buffering and recovery;
 the transcription session never sees a device-specific format.
 
 ## Route policy

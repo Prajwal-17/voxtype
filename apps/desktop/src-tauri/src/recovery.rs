@@ -2,9 +2,9 @@
 use crate::{
     account_id, cleanup, local,
     model::{HistoryItem, Phase},
-    publish, recordings, speech, storage, uploads, AppState,
+    publish, recordings, storage, transcription, uploads, AppState,
 };
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 use tauri::Manager;
 pub const MAX_AUDIO_BYTES: u64 = 64 * 1024 * 1024;
 fn take(app: &tauri::AppHandle, id: &str, owner: &str) -> Result<local::LocalRecording, String> {
@@ -53,18 +53,6 @@ pub async fn get_recording_audio(
     }
     Ok(tauri::ipc::Response::new(audio))
 }
-pub(crate) fn transcript(body: &serde_json::Value) -> Result<String, String> {
-    let text = body["results"]["channels"][0]["alternatives"][0]["transcript"]
-        .as_str()
-        .unwrap_or_default()
-        .trim();
-    if text.is_empty() || text.len() > 100_000 {
-        return Err(
-            "No usable speech received. Your previous text and recording are unchanged.".into(),
-        );
-    }
-    Ok(text.into())
-}
 #[tauri::command]
 pub async fn regenerate_transcript(
     app: tauri::AppHandle,
@@ -94,38 +82,21 @@ pub async fn regenerate_transcript(
     let settings = storage::settings(&app)?;
     local::record(&app, &expected_user_id, local::Event::RegenerationStarted);
     let result = async {
-        let jwt = speech::token().await?;
+        let raw = transcription::recorded(audio, &settings, || {
+            if account_id(&app)? != expected_user_id {
+                return Err("Account changed.".into());
+            }
+            Ok(())
+        })
+        .await?;
         if account_id(&app)? != expected_user_id {
             return Err("Account changed.".into());
         }
-        let mut url = url::Url::parse("https://api.deepgram.com/v1/listen")
-            .map_err(|_| "Invalid transcription endpoint.")?;
-        url.query_pairs_mut()
-            .append_pair("model", "nova-3")
-            .append_pair("smart_format", "true")
-            .append_pair("punctuate", "true")
-            .append_pair("language", &settings.language);
-        for term in &settings.vocabulary {
-            url.query_pairs_mut().append_pair("keyterm", term);
-        }
-        let response = reqwest::Client::builder()
-            .timeout(Duration::from_secs(180))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| "Transcription unavailable.")?
-            .post(url)
-            .bearer_auth(jwt)
-            .header("Content-Type", "audio/wav")
-            .body(audio)
-            .send()
-            .await
-            .map_err(|_| "Transcription failed. Your previous text and recording are unchanged.")?;
-        if !response.status().is_success() {
+        if raw.trim().is_empty() || raw.len() > 100_000 {
             return Err(
-                "Transcription failed. Your previous text and recording are unchanged.".into(),
+                "No usable speech received. Your previous text and recording are unchanged.".into(),
             );
         }
-        let raw = transcript(&speech::read_json(response, 8_000_000).await?)?;
         let text = if settings.cleanup_enabled {
             cleanup::clean(&raw).await.unwrap_or_else(|_| raw.clone())
         } else {
@@ -181,18 +152,4 @@ pub async fn regenerate_transcript(
         uploads::send_pending(app.clone());
     }
     result
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn failed_or_empty_regeneration_cannot_replace_a_transcript() {
-        for body in [
-            serde_json::json!({"error":"offline"}),
-            serde_json::json!({"results":{"channels":[{"alternatives":[{"transcript":"  "}]}]}}),
-        ] {
-            assert!(transcript(&body).is_err());
-        }
-        assert_eq!(transcript(&serde_json::json!({"results":{"channels":[{"alternatives":[{"transcript":"Recovered full plan"}]}]}})).unwrap(),"Recovered full plan");
-    }
 }

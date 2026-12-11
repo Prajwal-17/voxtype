@@ -64,6 +64,8 @@ async function command<T>(name: string, args?: Record<string, unknown>): Promise
 
 export type AccountDictionary = { terms: string[]; syncError: string | null };
 export const api = {
+  codexConnection: () =>
+    command<{ cliAvailable: boolean; connected: boolean; message: string }>('codex_connection'),
   dictionary: (expectedUserId: string) =>
     command<AccountDictionary>('get_dictionary', { expectedUserId }),
   updateDictionary: (expectedUserId: string, base: string[], terms: string[]) =>

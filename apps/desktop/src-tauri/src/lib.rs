@@ -1,6 +1,8 @@
 mod audio;
 mod auth;
+mod batch;
 mod cleanup;
+mod codex;
 mod desktop;
 mod dictionary;
 mod display;
@@ -13,6 +15,7 @@ mod session;
 mod speech;
 mod startup;
 mod storage;
+mod transcription;
 mod uploads;
 
 use model::*;
@@ -593,6 +596,7 @@ pub fn run() {
             sign_in,
             sign_out,
             update_settings,
+            codex::codex_connection,
             get_history,
             get_analytics,
             export_analytics,

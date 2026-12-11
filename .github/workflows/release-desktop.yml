@@ -78,6 +78,12 @@ jobs:
             exit 1
           fi
 
+      - name: Check and test before publishing
+        run: |
+          pnpm --filter @voxtype/api exec wrangler types
+          pnpm check
+          pnpm test
+
       - name: Create release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

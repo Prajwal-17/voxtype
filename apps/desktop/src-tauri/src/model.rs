@@ -1,8 +1,17 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptionProvider {
+    #[default]
+    Deepgram,
+    Codex,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    pub transcription_provider: TranscriptionProvider,
     pub language: String,
     pub auto_paste: bool,
     pub cleanup_enabled: bool,
@@ -13,6 +22,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            transcription_provider: TranscriptionProvider::Deepgram,
             language: "en".into(),
             auto_paste: true,
             cleanup_enabled: false,
@@ -140,7 +150,19 @@ pub fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod settings_tests {
-    use super::Settings;
+    use super::{Settings, TranscriptionProvider};
+
+    #[test]
+    fn provider_defaults_to_deepgram_and_rejects_unknown_values() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.transcription_provider == TranscriptionProvider::Deepgram);
+        let settings: Settings =
+            serde_json::from_str(r#"{"transcriptionProvider":"codex"}"#).unwrap();
+        assert!(settings.transcription_provider == TranscriptionProvider::Codex);
+        assert!(
+            serde_json::from_str::<Settings>(r#"{"transcriptionProvider":"unknown"}"#).is_err()
+        );
+    }
 
     #[test]
     fn old_saved_microphone_choices_do_not_override_automatic_routing() {
